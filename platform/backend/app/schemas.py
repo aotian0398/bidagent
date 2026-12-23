@@ -53,3 +53,10 @@ class UserUpdate(BaseModel):
 
 class GenerateRequest(BaseModel):
     date: Optional[str] = None
+
+
+class DraftItemUpdate(BaseModel):
+    content: Optional[str] = None
+    citations: Optional[list[str]] = None
+    status: Optional[str] = None
+    comment: Optional[str] = None

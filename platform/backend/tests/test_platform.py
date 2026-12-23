@@ -19,6 +19,7 @@ os.environ["BIDAGENT_PLATFORM_LLM_MODEL"] = ""
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from app import drafts  # noqa: E402
 from app.main import app  # noqa: E402
 
 
@@ -26,6 +27,18 @@ def _docx_bytes() -> bytes:
     bio = io.BytesIO()
     doc = Document()
     doc.add_paragraph("采购文件测试")
+    doc.save(bio)
+    return bio.getvalue()
+
+
+def _style_docx_bytes() -> bytes:
+    bio = io.BytesIO()
+    doc = Document()
+    doc.add_paragraph("历史技术标书")
+    doc.add_heading("对项目的理解", level=1)
+    doc.add_paragraph("我方理解本项目的服务范围与工作要求，采用总述加展开的方式说明。")
+    doc.add_heading("工作规划", level=1)
+    doc.add_paragraph("我方按启动、实施、收尾三个阶段组织工作，并明确人员职责和交付节点。")
     doc.save(bio)
     return bio.getvalue()
 
@@ -55,7 +68,18 @@ class PlatformApiTest(unittest.TestCase):
 
             me = client.get("/api/me", headers=uh)
             self.assertEqual(me.status_code, 200)
+            user_id = me.json()["user"]["id"]
             self.assertEqual(me.json()["user"]["quota_generations"], 5)
+
+            st = client.post("/api/me/style/samples", headers=uh,
+                             files={"file": ("history.docx", _style_docx_bytes(), "application/octet-stream")})
+            self.assertEqual(st.status_code, 200, st.text)
+            learned = client.post("/api/me/style/learn", headers=uh)
+            self.assertEqual(learned.status_code, 200, learned.text)
+            self.assertIn(learned.json()["profile"]["source"], ("deterministic", "llm"))
+            self.assertEqual(len(learned.json()["samples"]), 1)
+            cleared = client.delete("/api/me/style", headers=uh)
+            self.assertEqual(cleared.status_code, 200)
 
             p = client.post("/api/projects", headers=uh, json={"name": "测试项目", "package": "LOT-001/2"})
             self.assertEqual(p.status_code, 200, p.text)
@@ -72,6 +96,27 @@ class PlatformApiTest(unittest.TestCase):
                               data={"kind": "asset_db"},
                               files={"file": ("bad.db", b"not a sqlite db", "application/octet-stream")})
             self.assertEqual(bad.status_code, 400)
+
+            fake_llm = {
+                "narrative": {"2.3": ["初稿段落一", "初稿段落二"], "2.4": ["初稿工作规划"],
+                              "2.5": ["初稿质量保证"], "2.6": ["初稿服务承诺"]},
+                "clause_responses": [{"number": "2.1", "title": "日度监控辅助", "requirement": "要求",
+                                      "response": "初稿逐条应答", "citations": ["2.1"]}],
+                "scoring_responses": [{"item": "测试评分点", "response": "初稿评分应答", "citations": ["2.1"]}],
+            }
+            draft_id = drafts.create_from_llm_content(user_id, pid, "job-test", fake_llm)
+            d = client.get(f"/api/projects/{pid}/draft", headers=uh).json()
+            self.assertEqual(d["summary"]["total"], 6)
+            item = d["items"][0]
+            p = client.patch(f"/api/draft-items/{item['id']}", headers=uh,
+                             json={"content": item["content"] + "\n\n人工修订", "status": "approved"})
+            self.assertEqual(p.status_code, 200, p.text)
+            self.assertEqual(p.json()["item"]["status"], "approved")
+            all_done = client.post(f"/api/drafts/{draft_id}/approve-all", headers=uh).json()
+            self.assertEqual(all_done["summary"]["approved"], 6)
+            content = drafts.build_llm_content(all_done)
+            self.assertTrue(content["manual_reviewed"])
+            self.assertIn("人工修订", "\n".join(content["narrative"]["2.3"]))
 
             gen = client.post(f"/api/projects/{pid}/generate-technical", headers=uh)
             self.assertEqual(gen.status_code, 400)  # 缺技术规范书/资产库

@@ -170,6 +170,10 @@ def consume_generation(user_id: int) -> bool:
         con.close()
 
 
+def refund_generation(user_id: int) -> None:
+    db.execute("UPDATE users SET used_generations=MAX(0, used_generations-1) WHERE id=?", (user_id,))
+
+
 def encrypt_secret(value: str) -> str:
     if not value:
         return ""

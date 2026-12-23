@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import db, deps, jobs, llm_config, schemas, security, settings, storage
+from bidagent import service
+
+from . import db, deps, drafts, jobs, llm_config, schemas, security, settings, storage, style_learn, styles
 
 
 def _user_public(user: dict[str, Any]) -> dict[str, Any]:
@@ -103,7 +106,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="BidAgent Platform", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="BidAgent Platform", version="0.2.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins(),
@@ -115,7 +118,7 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "service": "bidagent-platform", "version": "0.1.0"}
+    return {"ok": True, "service": "bidagent-platform", "version": "0.2.0"}
 
 
 # ------------------------------ auth ------------------------------
@@ -153,6 +156,98 @@ def put_model(body: schemas.ModelConfigIn, user: dict[str, Any] = Depends(deps.g
         return llm_config.save_model_config(user["id"], body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+# ------------------------------ style learning ------------------------------
+@app.get("/api/me/style")
+def get_style(user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    return {
+        "samples": styles.list_samples(user["id"]),
+        "profile": styles.get_profile(user["id"]),
+        "model_configured": bool(llm_config.resolve_llm_config(user["id"])),
+    }
+
+
+@app.post("/api/me/style/samples")
+async def upload_style_sample(file: UploadFile = File(...),
+                              user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    original = storage.safe_filename(file.filename or "style.docx")
+    ext = Path(original).suffix.lower()
+    if ext != ".docx":
+        raise HTTPException(status_code=400, detail="历史技术标书样本目前只支持 .docx")
+    dest = storage.user_style_dir(user["id"]) / f"{uuid.uuid4().hex}{ext}"
+    size = 0
+    sha = hashlib.sha256()
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    try:
+        with open(tmp, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > settings.max_upload_bytes():
+                    raise HTTPException(status_code=413, detail="文件过大")
+                f.write(chunk)
+                sha.update(chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail="文件为空")
+        tmp.replace(dest)
+    except HTTPException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    try:
+        styles.add_sample(user["id"], original, Path(original).stem, str(dest), size, sha.hexdigest())
+    except Exception:
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return {"ok": True, "samples": styles.list_samples(user["id"])}
+
+
+@app.post("/api/me/style/learn")
+def learn_style(user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    rows = styles.sample_paths(user["id"])
+    if not rows:
+        raise HTTPException(status_code=400, detail="请先上传历史技术标书样本")
+    samples = []
+    try:
+        for r in rows:
+            samples.append(style_learn.extract_style_sample(r["path"], title=r.get("title", "")))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"历史标书解析失败：{e}")
+    config = llm_config.resolve_llm_config(user["id"])
+    consumed = False
+    if config:
+        row = db.fetchone("SELECT quota_generations, used_generations FROM users WHERE id=?", (user["id"],))
+        if not row or row["used_generations"] >= row["quota_generations"]:
+            raise HTTPException(status_code=402, detail="生成配额已用完，无法调用大模型学习风格")
+        consumed = security.consume_generation(user["id"])
+        if not consumed:
+            raise HTTPException(status_code=402, detail="生成配额已用完")
+    try:
+        profile = style_learn.learn_style(samples, config)
+    except Exception:
+        if consumed:
+            security.refund_generation(user["id"])
+        raise
+    if consumed and profile.get("source") != "llm":
+        security.refund_generation(user["id"])
+    profile["sample_count"] = len(samples)
+    styles.save_profile(user["id"], profile)
+    return {"profile": profile, "samples": styles.list_samples(user["id"])}
+
+
+@app.delete("/api/me/style")
+def clear_style(user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    styles.delete_all(user["id"])
+    shutil.rmtree(storage.user_style_dir(user["id"]), ignore_errors=True)
+    return {"ok": True}
 
 
 # ------------------------------ admin ------------------------------
@@ -351,6 +446,91 @@ def download(job_id: str, user: dict[str, Any] = Depends(deps.get_current_user))
     if not path or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="文件不存在")
     return FileResponse(path, filename=os.path.basename(path),
+                        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+
+# ------------------------------ review workbench ------------------------------
+@app.get("/api/projects/{project_id}/draft")
+def latest_draft(project_id: int, user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    project = db.fetchone("SELECT id FROM projects WHERE id=? AND user_id=?", (project_id, user["id"]))
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    d = drafts.get_latest_draft(project_id, user["id"])
+    if not d:
+        raise HTTPException(status_code=404, detail="还没有待复核的技术应答，请先生成技术文件")
+    return d
+
+
+@app.get("/api/drafts/{draft_id}")
+def get_draft(draft_id: int, user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    d = drafts.get_draft(draft_id, user["id"])
+    if not d:
+        raise HTTPException(status_code=404, detail="复核草稿不存在")
+    return d
+
+
+@app.patch("/api/draft-items/{item_id}")
+def patch_draft_item(item_id: int, body: schemas.DraftItemUpdate,
+                     user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    try:
+        item = drafts.update_item(item_id, user["id"], content=body.content,
+                                  citations=body.citations, status=body.status,
+                                  comment=body.comment)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not item:
+        raise HTTPException(status_code=404, detail="复核项不存在")
+    return {"item": item, "draft": drafts.get_draft(item["draft_id"], user["id"])}
+
+
+@app.post("/api/drafts/{draft_id}/approve-all")
+def approve_all(draft_id: int, user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    d = drafts.approve_all(draft_id, user["id"])
+    if not d:
+        raise HTTPException(status_code=404, detail="复核草稿不存在")
+    return d
+
+
+@app.post("/api/drafts/{draft_id}/export")
+def export_draft(draft_id: int, user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    draft = drafts.get_draft(draft_id, user["id"])
+    if not draft:
+        raise HTTPException(status_code=404, detail="复核草稿不存在")
+    if not drafts.all_approved(draft):
+        pending = draft["summary"]["total"] - draft["summary"]["approved"]
+        raise HTTPException(status_code=400, detail=f"还有 {pending} 项没有通过，全部通过后才能导出复核版")
+    project = db.fetchone("SELECT * FROM projects WHERE id=? AND user_id=?",
+                          (draft["project_id"], user["id"]))
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    req_path = os.path.join(project["out_dir"], "requirements.json")
+    if not os.path.isfile(req_path):
+        raise HTTPException(status_code=400, detail="缺少 requirements.json，请先重新生成技术文件")
+    if not project.get("asset_db_path") or not os.path.isfile(project["asset_db_path"]):
+        raise HTTPException(status_code=400, detail="缺少资产库数据库，无法导出复核版")
+    llm_content = drafts.build_llm_content(draft)
+    out_dir = storage.reviewed_out_dir(project["id"])
+    try:
+        res = service.fill_technical_project(
+            req_path, project["asset_db_path"], str(out_dir), llm_content=llm_content,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"复核版生成失败：{e}")
+    drafts.mark_exported(draft_id, res["output_docx"])
+    updated = drafts.get_draft(draft_id, user["id"])
+    return {"ok": True, "draft": updated, "download_url": f"/api/drafts/{draft_id}/download"}
+
+
+@app.get("/api/drafts/{draft_id}/download")
+def download_draft(draft_id: int, user: dict[str, Any] = Depends(deps.get_current_user)) -> FileResponse:
+    draft = drafts.get_draft(draft_id, user["id"])
+    if not draft or not draft.get("download_url"):
+        raise HTTPException(status_code=404, detail="复核版尚未导出")
+    row = db.fetchone("SELECT export_path FROM drafts WHERE id=? AND user_id=?", (draft_id, user["id"]))
+    path = (row or {}).get("export_path", "")
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="复核版文件不存在")
+    return FileResponse(path, filename="技术文件（复核版）.docx",
                         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
 

@@ -12,7 +12,7 @@ from bidagent import service
 from bidagent.llm_tech import generate_llm_tech
 from bidagent.tech_spec import summary as spec_summary
 
-from . import db, llm_config, security, storage
+from . import db, drafts, llm_config, security, storage, styles
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bidagent-job")
 
@@ -142,13 +142,16 @@ def _run_generate(job_id: str, user: dict[str, Any], project: dict[str, Any]) ->
         else:
             _progress(job_id, 50, msg)
 
-    llm_content = generate_llm_tech(req, project["asset_db_path"], config, progress=cb)
+    style_profile = styles.get_profile(user["id"])
+    llm_content = generate_llm_tech(req, project["asset_db_path"], config,
+                                    progress=cb, style_profile=style_profile)
     _progress(job_id, 90, "大模型应答完成，正在组装技术文件…")
     res = service.fill_technical_project(
         req_path, project["asset_db_path"],
         os.path.join(out_dir, "technical"),
         llm_content=llm_content,
     )
+    draft_id = drafts.create_from_llm_content(user["id"], project["id"], job_id, llm_content)
     return {
         "kind": "generate_technical",
         "project_name": (req.get("package") or {}).get("project_name", ""),
@@ -163,6 +166,9 @@ def _run_generate(job_id: str, user: dict[str, Any], project: dict[str, Any]) ->
         "technical_spec": spec_summary(req.get("technical_spec")),
         "llm_content": llm_content,
         "llm_validation": res.get("llm_validation", {}),
+        "draft_id": draft_id,
+        "style_applied": bool(style_profile),
+        "style_source": (style_profile or {}).get("source", ""),
     }
 
 

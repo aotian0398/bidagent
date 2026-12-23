@@ -19,10 +19,12 @@ if DEMO is None:
 class FakeClient:
     def __init__(self):
         self.calls = 0
+        self.last_user = ""
 
     def chat(self, messages, **_kwargs):
         self.calls += 1
         user = messages[-1]["content"]
+        self.last_user = user
         if "2.3" in user and '"responses"' not in user:
             data = {
                 "2.3": ["我方理解本项目范围与工作内容。[技术规范书1.1]"],
@@ -59,6 +61,17 @@ class LLMTechTest(unittest.TestCase):
         self.assertTrue(res["scoring_responses"])
         self.assertEqual(res["validation"]["clause"]["missing_sections"], [])
         self.assertEqual(res["validation"]["clause"]["invalid_citations"], [])
+
+    @unittest.skipUnless((DEMO / "requirements.json").exists() and (ROOT / "assets" / "assets.db").exists(),
+                         "缺样例 requirements/assets")
+    def test_style_profile_in_prompt(self):
+        req = json.loads((DEMO / "requirements.json").read_text(encoding="utf-8"))
+        fake = FakeClient()
+        style = {"tone": "正式稳健", "style_rules": ["先总述后展开"]}
+        gen = LLMTechGenerator(fake, req, str(ROOT / "assets" / "assets.db"), style_profile=style)
+        gen.generate_narrative()
+        self.assertIn("历史技术标书风格档案", fake.last_user)
+        self.assertIn("正式稳健", fake.last_user)
 
 
 if __name__ == "__main__":

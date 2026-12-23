@@ -35,6 +35,18 @@ def project_out_dir(project_id: int) -> Path:
     return p
 
 
+def reviewed_out_dir(project_id: int) -> Path:
+    p = project_out_dir(project_id) / "reviewed"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def user_style_dir(user_id: int) -> Path:
+    p = projects_dir().parent / "users" / str(user_id) / "style"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def upload_path(project_id: int, kind: str, original_name: str) -> Path:
     meta = KINDS.get(kind)
     if not meta:

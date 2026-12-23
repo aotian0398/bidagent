@@ -149,3 +149,28 @@ th { background: #f1f5fb; color: #334155; white-space: nowrap; }
 .invite-list, .user-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; max-height: 360px; overflow: auto; }
 .invite-row, .user-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
 .user-row input { width: 80px; }
+
+.style-upload { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.sample-list { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; max-height: 300px; overflow: auto; }
+.sample-row { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: #fbfdff; }
+.profile { display: flex; flex-direction: column; gap: 12px; }
+.profile-row { display: grid; grid-template-columns: 80px 1fr; gap: 12px; border-bottom: 1px dashed var(--border); padding-bottom: 10px; }
+.profile-label { font-size: 12px; font-weight: 700; color: var(--muted); }
+.profile-value p { margin: 0; font-size: 13px; line-height: 1.7; }
+.profile-value ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+
+.review-overview { margin-bottom: 16px; }
+.review-group { margin-top: 18px; }
+.review-group > h3 { margin: 0 0 10px; padding-left: 4px; }
+.review-item { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 16px; margin-bottom: 12px; }
+.review-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+.review-title { font-weight: 700; margin-bottom: 3px; }
+.review-item textarea { min-height: 100px; line-height: 1.65; font-size: 13px; margin-top: 8px; }
+.review-item label { margin-top: 9px; }
+.requirement { background: #f7f9fc; border: 1px solid #edf1f6; border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.6; color: #4b5563; }
+.review-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+button.ghost.danger { color: var(--danger); }
+.badge.pending { background: #fff7e6; color: var(--warn); }
+.badge.approved { background: #e6f6ee; color: var(--success); }
+.badge.rejected { background: #fdeaea; color: var(--danger); }
+.review-banner { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: #eef6ff; border: 1px solid #cfe2f7; border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }

@@ -199,6 +199,8 @@ def _render_report(r: dict[str, Any]) -> str:
     if f.get("llm_generated"):
         v = r.get("llm_validation") or {}
         lines.append("- 已生成：2.3～2.6 段落、2.7 评分点应答、附件A 技术规范逐条应答。")
+        if v.get("manual_reviewed"):
+            lines.append("- 已通过人工复核工作台逐项复核并导出。")
         if v.get("narrative_invalid_citations"):
             lines.append("- 2.3～2.6 中存在未在规范书中找到的引用：" +
                          "；".join(str(x) for x in v["narrative_invalid_citations"]))
@@ -242,7 +244,10 @@ def _render_report(r: dict[str, Any]) -> str:
     lines.append("## 提交前检查")
     lines.append("- 【待补充】/【待确认】标记必须人工处理；")
     if f.get("llm_generated"):
-        lines.append("- 2.3～2.6、2.7 评分点应答及附件A 由大模型生成，必须逐条复核事实、数字、承诺和规范依据；")
+        if (r.get("llm_validation") or {}).get("manual_reviewed"):
+            lines.append("- 2.3～2.6、2.7 评分点应答及附件A 已通过人工复核；导出前仍需最终核对事实、数字、承诺和规范依据；")
+        else:
+            lines.append("- 2.3～2.6、2.7 评分点应答及附件A 由大模型生成，必须逐条复核事实、数字、承诺和规范依据；")
     elif f.get("technical_spec"):
         lines.append("- 2.3～2.6 已按技术规范书自动生成初稿，请逐段复核，确保与项目实际、采购人最新口径和公司承诺一致；")
     else:
@@ -315,9 +320,15 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
     _cover(doc, req, entity, date_str, "技术文件")
     _toc(doc)
     if llm_content:
-        _para(doc, "说明：本技术文件 2.3～2.6、2.7 中的部分应答及附件A由大模型依据技术规范书和公司资产生成，"
-                   "需人工逐条复核；涉及资质、业绩、人员、证书、财务的事实以原件或官方查询为准。",
-              size=9, bold=True)
+        reviewed = bool((llm_content or {}).get("manual_reviewed"))
+        if reviewed:
+            _para(doc, "说明：本技术文件 2.3～2.6、2.7 中的部分应答及附件A由大模型依据技术规范书和公司资产生成，"
+                       "已通过人工复核工作台逐项复核；涉及资质、业绩、人员、证书、财务的事实以原件或官方查询为准。",
+                  size=9, bold=True)
+        else:
+            _para(doc, "说明：本技术文件 2.3～2.6、2.7 中的部分应答及附件A由大模型依据技术规范书和公司资产生成，"
+                       "需人工逐条复核；涉及资质、业绩、人员、证书、财务的事实以原件或官方查询为准。",
+                  size=9, bold=True)
 
     # 1 技术偏差表
     _heading(doc, "1 技术偏差表", 1)
@@ -502,8 +513,13 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
     if clause_responses:
         doc.add_page_break()
         _heading(doc, "附件A 技术规范逐条应答表", 1)
-        _para(doc, "说明：本表由大模型依据技术规范书和公司资产生成，需逐条复核；"
-                   "缺少依据或存在虚构风险的表述应按原件纠正。", size=9.5, bold=True)
+        reviewed = bool((llm_content or {}).get("manual_reviewed"))
+        if reviewed:
+            _para(doc, "说明：本表由大模型依据技术规范书和公司资产生成，已通过人工复核；"
+                       "涉及资质、业绩、人员、证书、财务的事实以原件或官方查询为准。", size=9.5, bold=True)
+        else:
+            _para(doc, "说明：本表由大模型依据技术规范书和公司资产生成，需逐条复核；"
+                       "缺少依据或存在虚构风险的表述应按原件纠正。", size=9.5, bold=True)
         rows = []
         for r in clause_responses:
             rows.append([

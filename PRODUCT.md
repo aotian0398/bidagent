@@ -1,4 +1,4 @@
-# BidAgent 产品化方案（桌面版 exe v0.6 + 私有化平台版 0.1）
+# BidAgent 产品化方案（桌面版 exe v0.6 + 私有化平台版 0.2）
 
 > 平台版已开始实现，见 [platform/README.md](platform/README.md)：FastAPI + React、邀请制/配额、平台/用户模型 Key、大模型按技术规范生成技术应答。本文档保留桌面版产品化方案。
 

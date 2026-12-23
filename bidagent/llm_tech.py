@@ -174,13 +174,31 @@ def _chunks(items: list[Any], size: int) -> list[list[Any]]:
 
 class LLMTechGenerator:
     def __init__(self, client: OpenAICompatibleClient, req: dict[str, Any], asset_db: str,
-                 progress: Optional[Callable[[str], None]] = None):
+                 progress: Optional[Callable[[str], None]] = None,
+                 style_profile: Optional[dict[str, Any]] = None):
         self.client = client
         self.req = req
         self.asset_db = asset_db
         self.progress = progress or (lambda _m: None)
+        self.style_profile = style_profile or {}
         self.spec = req.get("technical_spec") or None
         self.asset = _asset_context(asset_db)
+
+    def _style_block(self) -> str:
+        if not self.style_profile:
+            return ""
+        keep = ("tone", "structure_preferences", "paragraph_patterns", "common_expressions",
+                "opening_patterns", "avoid", "style_rules")
+        profile = {k: self.style_profile.get(k) for k in keep if self.style_profile.get(k)}
+        if not profile:
+            return ""
+        return (
+            "\n【历史技术标书风格档案（只学写作风格，不照抄具体事实）】\n"
+            + json.dumps(profile, ensure_ascii=False)
+            + "\n风格应用规则：借鉴其结构安排、段落节奏和表达方式；"
+              "不得复用样本中的具体项目、客户、人员、金额、业绩、证书或承诺；"
+              "风格与规范书/事实冲突时，以规范书和公司资产为准。\n"
+        )
 
     def _chat_json(self, user_prompt: str) -> Any:
         msg = self.client.chat(
@@ -204,7 +222,7 @@ class LLMTechGenerator:
 
 【公司资产（只能引用其中真实内容，不得补充未给出的事实）】
 {json.dumps(self.asset, ensure_ascii=False)}
-
+{self._style_block()}
 【写作要求】
 1. 输出严格 JSON，结构为：
    {{"2.3": ["段落1", "段落2"], "2.4": ["段落1"], "2.5": ["段落1"], "2.6": ["段落1"]}}
@@ -246,7 +264,7 @@ class LLMTechGenerator:
 
 【公司资产（只能引用真实内容）】
 {json.dumps(self.asset, ensure_ascii=False)}
-
+{self._style_block()}
 【要求】
 1. 输出严格 JSON：{{"responses":[{{"number":"2.1","title":"...","requirement":"...","response":"...","citations":["2.1"]}}]}}
 2. 每个输入章节必须恰好对应一条，number 必须与输入一致。
@@ -301,7 +319,7 @@ class LLMTechGenerator:
 
 【公司资产（只能引用真实内容）】
 {json.dumps(self.asset, ensure_ascii=False)}
-
+{self._style_block()}
 【要求】
 1. 输出严格 JSON：{{"responses":[{{"item":"评分点原文","response":"...","citations":["2.1"]}}]}}
 2. 每个评分点恰好对应一条，item 与输入保持一致。
@@ -371,10 +389,12 @@ class LLMTechGenerator:
 
 
 def generate_llm_tech(req: dict[str, Any], asset_db: str, config,
-                      progress: Optional[Callable[[str], None]] = None) -> dict[str, Any]:
+                      progress: Optional[Callable[[str], None]] = None,
+                      style_profile: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     from .llm import LLMConfig, OpenAICompatibleClient
 
     if not isinstance(config, LLMConfig):
         raise TypeError("config 必须是 LLMConfig")
     client = OpenAICompatibleClient(config)
-    return LLMTechGenerator(client, req, asset_db, progress=progress).run()
+    return LLMTechGenerator(client, req, asset_db, progress=progress,
+                            style_profile=style_profile).run()

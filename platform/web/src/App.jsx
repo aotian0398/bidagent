@@ -118,7 +118,8 @@ function TopBar({ user, view, setView, onLogout }) {
         </div>
       </div>
       <nav className="tabs">
-        <button className={view === 'projects' || view === 'project' ? 'active' : ''} onClick={() => setView('projects')}>项目</button>
+        <button className={['projects', 'project', 'review'].includes(view) ? 'active' : ''} onClick={() => setView('projects')}>项目</button>
+        <button className={view === 'style' ? 'active' : ''} onClick={() => setView('style')}>风格学习</button>
         <button className={view === 'model' ? 'active' : ''} onClick={() => setView('model')}>模型配置</button>
         {user.role === 'admin' && (
           <button className={view === 'admin' ? 'active' : ''} onClick={() => setView('admin')}>管理</button>
@@ -224,7 +225,7 @@ function ProjectsView({ token, onOpen }) {
   )
 }
 
-function JobPanel({ job, token, onDownload, error }) {
+function JobPanel({ job, token, onDownload, onReview, error }) {
   if (!job) return <div className="muted">还没有运行任务。</div>
   const result = job.result || {}
   const llm = result.llm_content || {}
@@ -237,7 +238,10 @@ function JobPanel({ job, token, onDownload, error }) {
           <div className={`badge ${job.status}`}>{JOB_STATUS[job.status] || job.status}</div>
         </div>
         {job.status === 'completed' && job.type === 'generate_technical' && (
-          <button className="primary" onClick={() => onDownload(job.id)}>下载技术文件</button>
+          <div className="actions">
+            <button className="ghost" onClick={() => onDownload(job.id)}>下载初稿</button>
+            {result.draft_id && <button className="primary" onClick={() => onReview(result.draft_id)}>进入人工复核</button>}
+          </div>
         )}
       </div>
       {['queued', 'running'].includes(job.status) && (
@@ -258,6 +262,9 @@ function JobPanel({ job, token, onDownload, error }) {
           </div>
           {result.technical_spec?.title && (
             <p className="muted">技术规范书：{result.technical_spec.title}（{result.technical_spec.section_count} 节）</p>
+          )}
+          {result.style_applied && (
+            <p className="muted">已应用历史技术标风格画像{result.style_source === 'llm' ? '（大模型学习）' : '（本地规则）'}</p>
           )}
           {result.llm_validation && (
             <div className="validation">
@@ -320,9 +327,10 @@ function JobPanel({ job, token, onDownload, error }) {
   )
 }
 
-function ProjectDetail({ token, projectId, onBack, onRefreshMe }) {
+function ProjectDetail({ token, projectId, onBack, onRefreshMe, onReview }) {
   const [project, setProject] = useState(null)
   const [job, setJob] = useState(null)
+  const [latestDraft, setLatestDraft] = useState(null)
   const [error, setError] = useState('')
   const [busyKind, setBusyKind] = useState('')
   const [pkg, setPkg] = useState('')
@@ -342,6 +350,11 @@ function ProjectDetail({ token, projectId, onBack, onRefreshMe }) {
         } catch {
           setJob(p.latest_job)
         }
+      }
+      try {
+        setLatestDraft(await api(`/api/projects/${projectId}/draft`, { token }))
+      } catch {
+        setLatestDraft(null)
       }
       setError('')
     } catch (e) {
@@ -443,6 +456,15 @@ function ProjectDetail({ token, projectId, onBack, onRefreshMe }) {
         </div>
       </div>
       {error && <div className="error">{error}</div>}
+      {latestDraft && (
+        <div className="review-banner">
+          <div>
+            <b>已有复核草稿</b>
+            <span className="muted tiny"> 已通过 {latestDraft.summary.approved} / {latestDraft.summary.total} 项</span>
+          </div>
+          <button className="primary" onClick={() => onReview(latestDraft.id)}>进入人工复核</button>
+        </div>
+      )}
       <div className="grid-2">
         <section className="card">
           <div className="row-between"><h3>项目文件</h3><span className="muted tiny">上传即覆盖同类型文件</span></div>
@@ -481,7 +503,7 @@ function ProjectDetail({ token, projectId, onBack, onRefreshMe }) {
           <p className="hint">生成前需上传采购文件、技术规范书、资产库 DB，并填写分标/包。模型在“模型配置”页设置。</p>
         </section>
         <section className="card">
-          <JobPanel job={job} token={token} onDownload={download} error="" />
+          <JobPanel job={job} token={token} onDownload={download} onReview={onReview} error="" />
         </section>
       </div>
     </main>
@@ -662,11 +684,343 @@ function AdminView({ token }) {
   )
 }
 
+function StyleView({ token, onRefreshMe }) {
+  const [data, setData] = useState({ samples: [], profile: null, model_configured: false })
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const fileRef = useRef(null)
+
+  async function load() {
+    setLoading(true)
+    try {
+      setData(await api('/api/me/style', { token }))
+      setError('')
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => { load() }, [token])
+
+  async function upload(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setBusy('upload'); setError(''); setNotice('')
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      await api('/api/me/style/samples', { method: 'POST', token, form })
+      setNotice('样本已上传。点击“学习历史标书风格”生成风格档案。')
+      await load()
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function learn() {
+    setBusy('learn'); setError(''); setNotice('')
+    try {
+      const res = await api('/api/me/style/learn', { method: 'POST', token })
+      setData(d => ({ ...d, profile: res.profile, samples: res.samples || d.samples }))
+      setNotice(res.profile?.source === 'llm' ? '风格档案已由大模型学习完成。' : '已生成本地规则画像（未配置模型或大模型调用失败；消耗的额度会自动退回）。')
+      onRefreshMe?.()
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function clearAll() {
+    if (!window.confirm('确定清空所有风格样本和风格档案？')) return
+    setBusy('clear'); setError(''); setNotice('')
+    try {
+      await api('/api/me/style', { method: 'DELETE', token })
+      setData({ samples: [], profile: null, model_configured: data.model_configured })
+      setNotice('已清空。')
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const fields = [
+    ['tone', '整体语气'],
+    ['structure_preferences', '结构偏好'],
+    ['paragraph_patterns', '段落展开'],
+    ['common_expressions', '常用表达'],
+    ['opening_patterns', '开头模式'],
+    ['avoid', '应避免'],
+    ['style_rules', '写作规则'],
+  ]
+
+  function renderValue(v) {
+    if (Array.isArray(v)) {
+      if (v.length === 0) return <span className="muted">（无）</span>
+      return <ul>{v.map((x, i) => <li key={i}>{String(x)}</li>)}</ul>
+    }
+    return <p>{v ? String(v) : '—'}</p>
+  }
+
+  return (
+    <main className="page">
+      <div className="page-head">
+        <div>
+          <h2>历史技术标书风格学习</h2>
+          <p className="muted">上传公司历史技术标，学习章节结构、段落节奏、表达方式和写作规则；后续生成技术应答时自动应用。</p>
+        </div>
+      </div>
+      {error && <div className="error">{error}</div>}
+      {notice && <div className="success">{notice}</div>}
+      <div className="grid-2">
+        <section className="card">
+          <div className="row-between"><h3>风格样本</h3><span className="muted tiny">只支持 .docx</span></div>
+          <div className="style-upload">
+            <button className="primary" disabled={!!busy} onClick={() => fileRef.current?.click()}>
+              {busy === 'upload' ? '上传中…' : '上传历史技术标'}
+            </button>
+            <input ref={fileRef} type="file" accept=".docx" style={{ display: 'none' }} onChange={upload} />
+            <button className="ghost" disabled={!data.samples.length || !!busy} onClick={learn}>
+              {busy === 'learn' ? '大模型学习中…' : '学习历史标书风格'}
+            </button>
+            <button className="ghost" disabled={!data.samples.length || !!busy} onClick={clearAll}>清空</button>
+          </div>
+          {!data.model_configured && (
+            <p className="hint">当前账号未配置大模型 Key，未接入平台默认模型：点击学习时会退化成本地规则画像。建议先在“模型配置”页配置模型。</p>
+          )}
+          <div className="sample-list">
+            {loading ? <p className="muted">加载中…</p> : data.samples.length === 0 ? (
+              <p className="muted">还没有样本。可上传历史投标的技术标书。</p>
+            ) : data.samples.map(s => (
+              <div className="sample-row" key={s.id}>
+                <div>
+                  <b>{s.original_name}</b>
+                  <div className="muted tiny">{fmtSize(s.size)} · {s.created_at}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="hint">风格学习只提取写作风格，不把历史标书作为新项目的业绩或事实依据。样本中的具体项目、客户、人员、金额不会被复制到新标。使用大模型学习会消耗 1 次生成额度；未配置模型时退化成本地规则画像，不消耗额度。</p>
+        </section>
+        <section className="card">
+          <div className="row-between"><h3>当前风格档案</h3>{data.profile && <span className={`badge ${data.profile.source === 'llm' ? 'completed' : ''}`}>{data.profile.source === 'llm' ? '大模型学习' : '本地规则'}</span>}</div>
+          {!data.profile ? <p className="muted">还没有风格档案。上传样本后点击“学习历史标书风格”。</p> : (
+            <div className="profile">
+              {fields.map(([key, label]) => (
+                <div className="profile-row" key={key}>
+                  <div className="profile-label">{label}</div>
+                  <div className="profile-value">{renderValue(data.profile[key])}</div>
+                </div>
+              ))}
+              {data.profile.updated_at && <p className="muted tiny">更新时间：{data.profile.updated_at} · 样本数：{data.profile.sample_count ?? data.samples.length}</p>}
+            </div>
+          )}
+        </section>
+      </div>
+    </main>
+  )
+}
+
+function ReviewItemCard({ item, token, onUpdated }) {
+  const [content, setContent] = useState(item.content || '')
+  const [citations, setCitations] = useState((item.citations || []).join('、'))
+  const [comment, setComment] = useState(item.comment || '')
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    setContent(item.content || '')
+    setCitations((item.citations || []).join('、'))
+    setComment(item.comment || '')
+  }, [item.id, item.updated_at])
+
+  const title = item.kind === 'narrative' || item.kind === 'clause'
+    ? `${item.key} ${item.title}`.trim()
+    : item.title
+
+  function citationList() {
+    return citations.split(/[,，、\s]+/).map(x => x.trim()).filter(Boolean)
+  }
+
+  async function patch(status) {
+    setBusy(status || 'save'); setError('')
+    try {
+      const body = { comment }
+      const changed = content !== (item.content || '') ||
+        (item.kind !== 'narrative' && citations !== (item.citations || []).join('、'))
+      if (changed || status) {
+        body.content = content
+        if (item.kind !== 'narrative') body.citations = citationList()
+      }
+      if (status) body.status = status
+      const res = await api(`/api/draft-items/${item.id}`, { method: 'PATCH', token, body })
+      onUpdated(res.draft)
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  return (
+    <div className="review-item">
+      <div className="review-head">
+        <div>
+          <div className="review-title">{title}</div>
+          <div className="muted tiny">{item.kind === 'narrative' ? '大模型正文' : item.kind === 'clause' ? '技术规范逐条应答' : '技术评分点应答'}</div>
+        </div>
+        <span className={`badge ${item.status}`}>{item.status === 'approved' ? '已通过' : item.status === 'rejected' ? '已驳回' : '待复核'}</span>
+      </div>
+      {item.requirement && <div className="requirement"><span className="muted tiny">规范要求：</span>{item.requirement}</div>}
+      <textarea rows={item.kind === 'narrative' ? 6 : 4} value={content} onChange={e => setContent(e.target.value)} />
+      {item.kind !== 'narrative' && (
+        <label className="tiny">规范引用（用逗号分隔）<input value={citations} onChange={e => setCitations(e.target.value)} placeholder="2.1、2.2" /></label>
+      )}
+      <label className="tiny">复核备注<input value={comment} onChange={e => setComment(e.target.value)} placeholder="可选：说明修改或疑问" /></label>
+      {error && <div className="error">{error}</div>}
+      <div className="review-actions">
+        <button className="ghost" disabled={!!busy} onClick={() => patch()}>{busy === 'save' ? '保存中…' : '保存'}</button>
+        <button className="primary" disabled={!!busy} onClick={() => patch('approved')}>{busy === 'approved' ? '通过中…' : '通过'}</button>
+        <button className="ghost danger" disabled={!!busy} onClick={() => patch('rejected')}>{busy === 'rejected' ? '驳回中…' : '驳回'}</button>
+      </div>
+    </div>
+  )
+}
+
+function ReviewView({ token, projectId, initialDraftId, onBack, onRefreshMe }) {
+  const [draft, setDraft] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState('')
+  const [loading, setLoading] = useState(true)
+
+  async function loadDraft() {
+    setLoading(true)
+    try {
+      const url = initialDraftId ? `/api/drafts/${initialDraftId}` : `/api/projects/${projectId}/draft`
+      const d = await api(url, { token })
+      setDraft(d)
+      setError('')
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => { loadDraft() }, [token, projectId, initialDraftId])
+
+  async function approveAll() {
+    setBusy('approve'); setError('')
+    try {
+      const d = await api(`/api/drafts/${draft.id}/approve-all`, { method: 'POST', token })
+      setDraft(d)
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function exportDraft() {
+    setBusy('export'); setError('')
+    try {
+      const res = await api(`/api/drafts/${draft.id}/export`, { method: 'POST', token })
+      setDraft(res.draft)
+      if (res.download_url) await download(res.download_url)
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function download(url) {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+    if (!res.ok) throw new Error(`下载失败：HTTP ${res.status}`)
+    const blob = await res.blob()
+    const u = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = u
+    a.download = '技术文件（复核版）.docx'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(u)
+  }
+
+  const summary = draft?.summary || { total: 5, pending: 0, approved: 0, rejected: 0 }
+  const allApproved = summary.total > 0 && summary.approved === summary.total
+  const groups = [
+    { kind: 'narrative', label: '2.3～2.6 大模型正文' },
+    { kind: 'clause', label: '技术规范逐条应答' },
+    { kind: 'scoring', label: '技术评分点应答' },
+  ]
+
+  return (
+    <main className="page">
+      <div className="page-head">
+        <div>
+          <button className="link" onClick={onBack}>← 返回项目</button>
+          <h2>人工复核工作台</h2>
+          <p className="muted">逐项核对大模型生成的技术应答；修改正文或引用会自动变为“待复核”。全部通过后才能导出复核版。</p>
+        </div>
+      </div>
+      {error && <div className="error">{error}</div>}
+      {loading ? <p className="muted">加载中…</p> : !draft ? (
+        <div className="card"><p className="muted">还没有复核草稿。请先在项目页点击“生成技术应答（大模型）”。</p></div>
+      ) : (
+        <>
+          <section className="card review-overview">
+            <div className="summary-grid">
+              <div><span className="muted tiny">总项</span><b>{summary.total}</b></div>
+              <div><span className="muted tiny">待复核</span><b>{summary.pending}</b></div>
+              <div><span className="muted tiny">已通过</span><b>{summary.approved}</b></div>
+              <div><span className="muted tiny">已驳回</span><b>{summary.rejected}</b></div>
+            </div>
+            <div className="actions">
+              <button className="ghost" disabled={busy === 'approve' || !summary.total} onClick={approveAll}>
+                {busy === 'approve' ? '处理中…' : '全部通过'}
+              </button>
+              <button className="primary" disabled={!allApproved || busy === 'export'} onClick={exportDraft}>
+                {busy === 'export' ? '导出中…' : '导出复核版技术文件'}
+              </button>
+              {draft.download_url && (
+                <button className="ghost" onClick={() => download(draft.download_url)}>下载已复核版</button>
+              )}
+            </div>
+            <p className="hint">“全部通过”只需一次点击，但建议逐项检查后再用。导出会把复核后的 2.3～2.6、2.7 评分点应答和附件A重新组装成技术文件。</p>
+          </section>
+          {groups.map(g => {
+            const items = draft.items.filter(i => i.kind === g.kind)
+            if (!items.length) return null
+            return (
+              <section key={g.kind} className="review-group">
+                <h3>{g.label} <span className="muted tiny">（{items.length}）</span></h3>
+                {items.map(item => (
+                  <ReviewItemCard key={item.id} item={item} token={token}
+                                  onUpdated={(d) => { setDraft(d); onRefreshMe?.() }} />
+                ))}
+              </section>
+            )
+          })}
+        </>
+      )}
+    </main>
+  )
+}
+
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem('bidagent_token') || '')
   const [user, setUser] = useState(null)
   const [view, setView] = useState('projects')
   const [projectId, setProjectId] = useState(null)
+  const [reviewDraftId, setReviewDraftId] = useState(null)
   const [boot, setBoot] = useState(true)
 
   async function refreshMe() {
@@ -699,6 +1053,7 @@ export default function App() {
     setUser(null)
     setView('projects')
     setProjectId(null)
+    setReviewDraftId(null)
   }
 
   if (boot) return <div className="splash">加载中…</div>
@@ -706,13 +1061,19 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <TopBar user={user} view={view} setView={(v) => { setView(v); if (v === 'projects') setProjectId(null) }} onLogout={logout} />
-      {view === 'projects' && <ProjectsView token={token} onOpen={(id) => { setProjectId(id); setView('project') }} />}
+      <TopBar user={user} view={view} setView={(v) => { setView(v); setReviewDraftId(null); if (v === 'projects') setProjectId(null) }} onLogout={logout} />
+      {view === 'projects' && <ProjectsView token={token} onOpen={(id) => { setProjectId(id); setReviewDraftId(null); setView('project') }} />}
       {view === 'project' && projectId && (
         <ProjectDetail token={token} projectId={projectId}
                        onBack={() => { setView('projects'); setProjectId(null); refreshMe() }}
+                       onReview={(draftId) => { setReviewDraftId(draftId); setView('review') }}
                        onRefreshMe={refreshMe} />
       )}
+      {view === 'review' && projectId && (
+        <ReviewView token={token} projectId={projectId} initialDraftId={reviewDraftId}
+                    onBack={() => setView('project')} onRefreshMe={refreshMe} />
+      )}
+      {view === 'style' && <StyleView token={token} onRefreshMe={refreshMe} />}
       {view === 'model' && <ModelView token={token} onRefreshMe={refreshMe} />}
       {view === 'admin' && user.role === 'admin' && <AdminView token={token} />}
     </div>

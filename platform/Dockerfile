@@ -3,7 +3,7 @@
 
 FROM node:22-alpine AS web
 WORKDIR /web
-COPY platform/web/package.json platform/web/pnpm-lock.yaml ./
+COPY platform/web/package.json platform/web/pnpm-lock.yaml platform/web/pnpm-workspace.yaml ./
 RUN corepack enable && pnpm install --frozen-lockfile
 COPY platform/web/ ./
 RUN pnpm build
