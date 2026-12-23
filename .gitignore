@@ -221,3 +221,27 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- bid-agent project data ---
+# 标书/资产库工作簿与导出文件（含公司/人员/项目数据）
+*.docx
+*.doc
+*.xlsx
+*.xls
+*.db
+*.sqlite
+*.sqlite3
+
+# 生成的标书、检查报告与运行输出
+out/
+dist/
+build/
+config/
+.test-tmp/
+.smoke-home/
+_screenshots/
+
+# 打包产物/日志
+*.log
+*.spec
+BidAgent.spec
