@@ -1,5 +1,7 @@
 # bid-agent 作业手册（给 AI/agent 用）
 
+> 平台版（FastAPI + React，大模型按技术规范生成技术应答）见 [platform/README.md](platform/README.md)。本手册主要说明桌面版/本地核心库的作业方式。
+
 ## 目标
 
 帮助投标团队完成五件事：

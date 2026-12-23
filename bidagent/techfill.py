@@ -130,6 +130,24 @@ def _tech_support_keywords(display: str) -> list[str]:
     return []
 
 
+def _llm_narrative_blocks(llm_content: Optional[dict[str, Any]], key: str) -> list[tuple]:
+    val = ((llm_content or {}).get("narrative") or {}).get(key)
+    if isinstance(val, str):
+        val = [val]
+    if not isinstance(val, list):
+        return []
+    return [("p", str(x).strip()) for x in val if str(x).strip()]
+
+
+def _find_scoring_response(llm_content: Optional[dict[str, Any]],
+                           display: str) -> Optional[dict[str, Any]]:
+    for r in (llm_content or {}).get("scoring_responses") or []:
+        item = str(r.get("item", "")).strip()
+        if item and (item == display or item in display or display in item):
+            return r
+    return None
+
+
 def _render_blocks(doc, blocks: list[tuple]) -> None:
     for block in blocks:
         kind = block[0]
@@ -162,6 +180,7 @@ def _render_report(r: dict[str, Any]) -> str:
     lines.append("## 自动填充内容")
     f = r.get("filled", {})
     lines.append(f"- 技术规范书：{'已接入并用于2.3～2.6' if f.get('technical_spec') else '未接入'}")
+    lines.append(f"- 大模型技术应答：{'已生成（需人工复核）' if f.get('llm_generated') else '未使用'}")
     lines.append(f"- 主体信息：{'已填充' if f.get('entity') else '缺失'}")
     lines.append(f"- 业绩：{f.get('projects', 0)} 项")
     lines.append(f"- 人员：{f.get('personnel', 0)} 人")
@@ -175,6 +194,29 @@ def _render_report(r: dict[str, Any]) -> str:
             lines.append(f"{i}. {x.get('section','')}：{os.path.basename(x.get('file',''))}")
     else:
         lines.append("未指定资产目录，或目录中未找到匹配图片。")
+    lines.append("")
+    lines.append("## 大模型技术应答校验")
+    if f.get("llm_generated"):
+        v = r.get("llm_validation") or {}
+        lines.append("- 已生成：2.3～2.6 段落、2.7 评分点应答、附件A 技术规范逐条应答。")
+        if v.get("narrative_invalid_citations"):
+            lines.append("- 2.3～2.6 中存在未在规范书中找到的引用：" +
+                         "；".join(str(x) for x in v["narrative_invalid_citations"]))
+        cl = v.get("clause") or {}
+        if cl.get("missing_sections"):
+            lines.append("- 逐条应答未覆盖规范章节：" + "、".join(cl["missing_sections"]))
+        if cl.get("invalid_citations"):
+            lines.append("- 逐条应答中存在无效引用：" + "；".join(
+                f"{x.get('item')}：{'、'.join(x.get('invalid', []))}" for x in cl["invalid_citations"]))
+        sc = v.get("scoring") or {}
+        if sc.get("uncited"):
+            lines.append("- 评分点应答缺少规范依据：" + "、".join(sc["uncited"]))
+        if sc.get("invalid_citations"):
+            lines.append("- 评分点应答中存在无效引用：" + "；".join(
+                f"{x.get('item')}：{'、'.join(x.get('invalid', []))}" for x in sc["invalid_citations"]))
+        lines.append("- 以上校验只检查引用章节是否存在、条款是否覆盖，不能替代对事实和数字的人工核验。")
+    else:
+        lines.append("未使用大模型生成；本报告对应确定性初稿。")
     lines.append("")
     lines.append("## 【待补充】材料/表格（需人工补录）")
     if r.get("placeholders"):
@@ -199,7 +241,9 @@ def _render_report(r: dict[str, Any]) -> str:
     lines.append("")
     lines.append("## 提交前检查")
     lines.append("- 【待补充】/【待确认】标记必须人工处理；")
-    if f.get("technical_spec"):
+    if f.get("llm_generated"):
+        lines.append("- 2.3～2.6、2.7 评分点应答及附件A 由大模型生成，必须逐条复核事实、数字、承诺和规范依据；")
+    elif f.get("technical_spec"):
         lines.append("- 2.3～2.6 已按技术规范书自动生成初稿，请逐段复核，确保与项目实际、采购人最新口径和公司承诺一致；")
     else:
         lines.append("- 对项目的理解、工作规划、质量保证、服务承诺必须结合第四章技术规范书编写；")
@@ -212,7 +256,8 @@ def _render_report(r: dict[str, Any]) -> str:
 
 def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
                    date_str: Optional[str] = None,
-                   asset_root: Optional[str] = None) -> dict[str, Any]:
+                   asset_root: Optional[str] = None,
+                   llm_content: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     os.makedirs(out_dir, exist_ok=True)
     date_str = date_str or _dt.date.today().strftime("%Y年%m月%d日")
     entity = store.fetch_entity(db_path)
@@ -248,8 +293,11 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
             "licenses": len(licenses),
             "technical_spec": bool(spec),
             "spec_sections": len(spec.get("sections", [])) if spec else 0,
+            "llm_generated": bool(llm_content),
         },
         "technical_spec": spec_summary(spec),
+        "llm_content": llm_content or {},
+        "llm_validation": (llm_content or {}).get("validation") or {},
         "confirmations": [],
         "placeholders": [],
         "warnings": [],
@@ -266,6 +314,10 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
     _add_page_footer(doc)
     _cover(doc, req, entity, date_str, "技术文件")
     _toc(doc)
+    if llm_content:
+        _para(doc, "说明：本技术文件 2.3～2.6、2.7 中的部分应答及附件A由大模型依据技术规范书和公司资产生成，"
+                   "需人工逐条复核；涉及资质、业绩、人员、证书、财务的事实以原件或官方查询为准。",
+              size=9, bold=True)
 
     # 1 技术偏差表
     _heading(doc, "1 技术偏差表", 1)
@@ -317,7 +369,10 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
         _placeholder(doc, "待补充：主要人员简历")
 
     _heading(doc, "2.3 对项目的理解", 2)
-    if spec:
+    llm_blocks = _llm_narrative_blocks(llm_content, "2.3")
+    if llm_blocks:
+        _render_blocks(doc, llm_blocks)
+    elif spec:
         _render_blocks(doc, understanding_blocks(spec, req, entity))
     else:
         _para(doc, f"本项目为{pkg.get('project_name','')}，采购编号{project.get('procurement_no','')}，"
@@ -333,7 +388,10 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
         result["placeholders"].append("2.3 对项目的理解（需结合第四章技术规范书编写）")
 
     _heading(doc, "2.4 工作规划描述", 2)
-    if spec:
+    llm_blocks = _llm_narrative_blocks(llm_content, "2.4")
+    if llm_blocks:
+        _render_blocks(doc, llm_blocks)
+    elif spec:
         _render_blocks(doc, planning_blocks(spec, req, entity))
     else:
         _para(doc, "【待补充】请结合技术规范书和评分标准，说明总体工作安排、阶段划分、人员投入、"
@@ -349,7 +407,10 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
         result["placeholders"].append("2.4 工作规划描述（阶段表与保证措施）")
 
     _heading(doc, "2.5 履约能力及质量保证措施", 2)
-    if spec:
+    llm_blocks = _llm_narrative_blocks(llm_content, "2.5")
+    if llm_blocks:
+        _render_blocks(doc, llm_blocks)
+    elif spec:
         _render_blocks(doc, capability_blocks(spec, req, entity, personnel, certs, projects, licenses))
     else:
         _para(doc, "（一）履约能力基础", bold=True, size=10)
@@ -371,7 +432,10 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
         result["placeholders"].append("2.5 履约能力及质量保证措施（除企业基础数据外）")
 
     _heading(doc, "2.6 服务承诺", 2)
-    if spec:
+    llm_blocks = _llm_narrative_blocks(llm_content, "2.6")
+    if llm_blocks:
+        _render_blocks(doc, llm_blocks)
+    elif spec:
         _render_blocks(doc, commitment_blocks(spec, req, entity))
     else:
         for text in (
@@ -408,6 +472,12 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
             if n == 0:
                 _placeholder(doc, f"待补充：{display}支撑材料")
                 result["placeholders"].append(f"2.7.{idx} {display}支撑材料")
+        resp = _find_scoring_response(llm_content, display)
+        if resp and resp.get("response"):
+            _para(doc, "我方技术应答：" + str(resp.get("response")), size=9.5)
+            cites = resp.get("citations") or []
+            if cites:
+                _para(doc, "规范依据：" + "、".join(str(x) for x in cites), size=8.5)
 
     _heading(doc, "2.8 采购文件“第四章技术规范书”规定的其他应提交的文件（如有）", 2)
     if spec:
@@ -426,6 +496,24 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
     _heading(doc, "2.9 其他", 2)
     _placeholder(doc, "如采购文件要求，请在此补充合同履约及资信情况等其他材料")
     result["placeholders"].append("2.9 其他材料")
+
+    # 大模型逐条技术应答表
+    clause_responses = (llm_content or {}).get("clause_responses") or []
+    if clause_responses:
+        doc.add_page_break()
+        _heading(doc, "附件A 技术规范逐条应答表", 1)
+        _para(doc, "说明：本表由大模型依据技术规范书和公司资产生成，需逐条复核；"
+                   "缺少依据或存在虚构风险的表述应按原件纠正。", size=9.5, bold=True)
+        rows = []
+        for r in clause_responses:
+            rows.append([
+                f"{r.get('number','')} {r.get('title','')}".strip(),
+                str(r.get("requirement", "")),
+                str(r.get("response", "")),
+                "、".join(str(x) for x in (r.get("citations") or [])),
+            ])
+        _simple_table(doc, ["规范章节", "规范要求", "我方应答", "引用"], rows,
+                      [2.2, 4.8, 8.0, 2.0], font=7.6)
 
     # 资产告警
     miss = [p for p in projects if store.evidence_missing(p)]

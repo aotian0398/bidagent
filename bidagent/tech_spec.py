@@ -39,6 +39,8 @@ def _clean_title(s: str) -> str:
 
 def _convert_doc_to_docx(src: Path) -> tuple[Path, tempfile.TemporaryDirectory]:
     """用最小化的 Word COM 脚本把 .doc 另存为 .docx；不执行宏。"""
+    if os.name != "nt":
+        raise RuntimeError("当前运行环境不是 Windows，无法调用 Word 转换 .doc；请上传 .docx 技术规范书")
     tmp = tempfile.TemporaryDirectory(prefix="bidagent-spec-")
     dst = Path(tmp.name) / "spec.docx"
     ps1 = Path(tmp.name) / "convert.ps1"

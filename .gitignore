@@ -245,3 +245,10 @@ _screenshots/
 *.log
 *.spec
 BidAgent.spec
+
+# 平台：本地数据、前端依赖与构建产物
+platform/data/
+platform/web/node_modules/
+platform/web/.vite/
+platform/web/dist/
+platform/backend/.pytest_cache/

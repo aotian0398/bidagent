@@ -1,0 +1,364 @@
+# -*- coding: utf-8 -*-
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import db, deps, jobs, llm_config, schemas, security, settings, storage
+
+
+def _user_public(user: dict[str, Any]) -> dict[str, Any]:
+    quota = int(user.get("quota_generations", 0))
+    used = int(user.get("used_generations", 0))
+    return {
+        "id": user["id"],
+        "email": user["email"],
+        "name": user.get("name", ""),
+        "role": user.get("role", "user"),
+        "quota_generations": quota,
+        "used_generations": used,
+        "remaining_generations": max(0, quota - used),
+        "active": bool(user.get("active")),
+        "created_at": user.get("created_at", ""),
+    }
+
+
+def _project_files(project_id: int) -> dict[str, Any]:
+    rows = db.fetchall(
+        "SELECT id, kind, original_name, size, created_at FROM files WHERE project_id=? ORDER BY created_at DESC",
+        (project_id,),
+    )
+    out: dict[str, Any] = {}
+    for r in rows:
+        if r["kind"] not in out:
+            out[r["kind"]] = r
+    return out
+
+
+def _latest_job(project_id: int, user_id: int) -> dict[str, Any] | None:
+    row = db.fetchone(
+        "SELECT * FROM jobs WHERE project_id=? AND user_id=? ORDER BY created_at DESC LIMIT 1",
+        (project_id, user_id),
+    )
+    return _job_public(row, user_id, full=False) if row else None
+
+
+def _job_public(job: dict[str, Any], user_id: int, *, full: bool = False) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    if job.get("result_json"):
+        try:
+            result = json.loads(job["result_json"])
+        except Exception:
+            result = {}
+    if result:
+        if result.get("output_docx"):
+            result["download_url"] = f"/api/jobs/{job['id']}/download"
+        for key in ("output_docx", "report_md", "result_json", "requirements_json", "requirements_md"):
+            result.pop(key, None)
+        if not full:
+            result.pop("llm_content", None)
+    return {
+        "id": job["id"],
+        "project_id": job["project_id"],
+        "type": job["type"],
+        "status": job["status"],
+        "progress": job["progress"],
+        "message": job["message"],
+        "error": job["error"],
+        "created_at": job["created_at"],
+        "started_at": job["started_at"],
+        "finished_at": job["finished_at"],
+        "result": result,
+    }
+
+
+def _project_public(project: dict[str, Any], user_id: int) -> dict[str, Any]:
+    return {
+        "id": project["id"],
+        "name": project["name"],
+        "description": project.get("description", ""),
+        "package": project.get("package", ""),
+        "files": _project_files(project["id"]),
+        "latest_job": _latest_job(project["id"], user_id),
+        "created_at": project["created_at"],
+        "updated_at": project["updated_at"],
+    }
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db.init_db()
+    jobs.recover_interrupted()
+    security.bootstrap_admin()
+    yield
+
+
+app = FastAPI(title="BidAgent Platform", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins(),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {"ok": True, "service": "bidagent-platform", "version": "0.1.0"}
+
+
+# ------------------------------ auth ------------------------------
+@app.post("/api/auth/register")
+def register(body: schemas.RegisterRequest) -> dict[str, Any]:
+    user, err = security.register(body.email, body.password, body.name, body.invite_code)
+    if not user:
+        raise HTTPException(status_code=400, detail=err)
+    token = security.create_session(user["id"])
+    return {"token": token, "user": _user_public(user)}
+
+
+@app.post("/api/auth/login")
+def login(body: schemas.LoginRequest) -> dict[str, Any]:
+    user = security.login(body.email, body.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="邮箱或密码错误")
+    token = security.create_session(user["id"])
+    return {"token": token, "user": _user_public(user)}
+
+
+@app.get("/api/me")
+def me(user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    return {"user": _user_public(user)}
+
+
+@app.get("/api/me/model")
+def get_model(user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    return llm_config.model_state(user["id"])
+
+
+@app.put("/api/me/model")
+def put_model(body: schemas.ModelConfigIn, user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    try:
+        return llm_config.save_model_config(user["id"], body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# ------------------------------ admin ------------------------------
+@app.post("/api/admin/invites")
+def create_invite(body: schemas.InviteCreate, user: dict[str, Any] = Depends(deps.require_admin)) -> dict[str, Any]:
+    return security.create_invite(user["id"], code=body.code, max_uses=body.max_uses, note=body.note)
+
+
+@app.get("/api/admin/invites")
+def list_invites(_user: dict[str, Any] = Depends(deps.require_admin)) -> dict[str, Any]:
+    return {"invites": security.list_invites()}
+
+
+@app.get("/api/admin/users")
+def list_users(_user: dict[str, Any] = Depends(deps.require_admin)) -> dict[str, Any]:
+    return {"users": security.list_users()}
+
+
+@app.patch("/api/admin/users/{user_id}")
+def update_user(user_id: int, body: schemas.UserUpdate,
+                _user: dict[str, Any] = Depends(deps.require_admin)) -> dict[str, Any]:
+    u = security.update_user(user_id, quota=body.quota_generations, active=body.active)
+    if not u:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return _user_public(u)
+
+
+# ------------------------------ projects ------------------------------
+@app.get("/api/projects")
+def list_projects(user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    rows = db.fetchall("SELECT * FROM projects WHERE user_id=? ORDER BY updated_at DESC", (user["id"],))
+    return {"projects": [_project_public(p, user["id"]) for p in rows]}
+
+
+@app.post("/api/projects")
+def create_project(body: schemas.ProjectCreate, user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    pid = db.execute(
+        "INSERT INTO projects(user_id, name, description, package, out_dir, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (user["id"], body.name.strip(), body.description.strip(), body.package.strip(), "", db.now(), db.now()),
+    )
+    out_dir = storage.project_out_dir(pid)
+    db.execute("UPDATE projects SET out_dir=? WHERE id=?", (str(out_dir), pid))
+    p = db.fetchone("SELECT * FROM projects WHERE id=?", (pid,))
+    return _project_public(p, user["id"])
+
+
+@app.get("/api/projects/{project_id}")
+def get_project(project: dict[str, Any] = Depends(deps.get_owned_project)) -> dict[str, Any]:
+    return _project_public(project, project["user_id"])
+
+
+@app.patch("/api/projects/{project_id}")
+def update_project(body: schemas.ProjectUpdate,
+                   project: dict[str, Any] = Depends(deps.get_owned_project)) -> dict[str, Any]:
+    sets, args = [], []
+    if body.name is not None:
+        sets.append("name=?")
+        args.append(body.name.strip())
+    if body.description is not None:
+        sets.append("description=?")
+        args.append(body.description.strip())
+    if body.package is not None:
+        sets.append("package=?")
+        args.append(body.package.strip())
+    if sets:
+        sets.append("updated_at=?")
+        args.append(db.now())
+        args.append(project["id"])
+        db.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id=?", args)
+    p = db.fetchone("SELECT * FROM projects WHERE id=?", (project["id"],))
+    return _project_public(p, project["user_id"])
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_project(project: dict[str, Any] = Depends(deps.get_owned_project)) -> dict[str, Any]:
+    # 数据库级联删除项目、文件、任务；再删除文件目录
+    db.execute("DELETE FROM projects WHERE id=?", (project["id"],))
+    shutil.rmtree(storage.project_dir(project["id"]), ignore_errors=True)
+    return {"ok": True}
+
+
+@app.post("/api/projects/{project_id}/files")
+async def upload_file(project_id: int, kind: str = Form(...), file: UploadFile = File(...),
+                      project: dict[str, Any] = Depends(deps.get_owned_project)) -> dict[str, Any]:
+    if kind not in storage.KINDS:
+        raise HTTPException(status_code=400, detail="不支持的文件类型")
+    original = storage.safe_filename(file.filename or "file")
+    try:
+        dest = storage.upload_path(project_id, kind, original)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    max_bytes = settings.max_upload_bytes()
+    size = 0
+    sha = hashlib.sha256()
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    try:
+        with open(tmp, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise HTTPException(status_code=413, detail="文件过大")
+                f.write(chunk)
+                sha.update(chunk)
+        tmp.replace(dest)
+    except HTTPException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    except Exception as e:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise HTTPException(status_code=500, detail=f"上传失败：{e}")
+    if kind == "asset_db":
+        ok, msg = storage.validate_asset_db(dest)
+        if not ok:
+            try:
+                dest.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise HTTPException(status_code=400, detail=msg)
+    col = {
+        "procurement": "procurement_path",
+        "announcement": "announcement_path",
+        "tech_spec": "tech_spec_path",
+        "asset_db": "asset_db_path",
+    }[kind]
+    db.execute(f"INSERT INTO files(user_id, project_id, kind, original_name, path, size, sha256, created_at) "
+               "VALUES(?,?,?,?,?,?,?,?)",
+               (project["user_id"], project_id, kind, original, str(dest), size, sha.hexdigest(), db.now()))
+    db.execute(f"UPDATE projects SET {col}=?, updated_at=? WHERE id=?", (str(dest), db.now(), project_id))
+    return {"ok": True, "kind": kind, "original_name": original, "size": size}
+
+
+# ------------------------------ jobs ------------------------------
+@app.post("/api/projects/{project_id}/parse")
+def start_parse(project: dict[str, Any] = Depends(deps.get_owned_project)) -> dict[str, Any]:
+    if not project.get("procurement_path") or not project.get("tech_spec_path") or not project.get("package"):
+        raise HTTPException(status_code=400, detail="请先上传采购文件、技术规范书并填写分标/包")
+    job_id = jobs.create_job(project["user_id"], project["id"], "parse")
+    return {"job_id": job_id}
+
+
+@app.post("/api/projects/{project_id}/generate-technical")
+def start_generate(project: dict[str, Any] = Depends(deps.get_owned_project),
+                   user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    if not project.get("procurement_path") or not project.get("tech_spec_path") or not project.get("asset_db_path"):
+        raise HTTPException(status_code=400, detail="请先上传采购文件、技术规范书和资产库数据库")
+    if not project.get("package"):
+        raise HTTPException(status_code=400, detail="请先填写分标/包")
+    if not llm_config.resolve_llm_config(user["id"]):
+        raise HTTPException(status_code=400, detail="平台未配置默认模型，且你未设置自有模型")
+    row = db.fetchone("SELECT quota_generations, used_generations FROM users WHERE id=?", (user["id"],))
+    if not row or row["used_generations"] >= row["quota_generations"]:
+        raise HTTPException(status_code=402, detail="生成配额已用完")
+    job_id = jobs.create_job(user["id"], project["id"], "generate_technical")
+    return {"job_id": job_id}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str, user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    row = jobs.get_job(job_id, user["id"])
+    if not row:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return _job_public(row, user["id"], full=True)
+
+
+@app.get("/api/projects/{project_id}/jobs")
+def project_jobs(project_id: int, user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    project = db.fetchone("SELECT id FROM projects WHERE id=? AND user_id=?", (project_id, user["id"]))
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    rows = jobs.list_jobs(user["id"], project_id)
+    return {"jobs": [_job_public(r, user["id"], full=False) for r in rows]}
+
+
+@app.get("/api/jobs/{job_id}/download")
+def download(job_id: str, user: dict[str, Any] = Depends(deps.get_current_user)) -> FileResponse:
+    row = jobs.get_job(job_id, user["id"])
+    if not row:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if row["status"] != "completed":
+        raise HTTPException(status_code=409, detail="任务尚未完成")
+    try:
+        result = json.loads(row.get("result_json") or "{}")
+    except Exception:
+        result = {}
+    path = result.get("output_docx")
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return FileResponse(path, filename=os.path.basename(path),
+                        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+
+# ------------------------------ static web ------------------------------
+_web = settings.web_dist()
+if _web.exists():
+    app.mount("/", StaticFiles(directory=str(_web), html=True), name="web")
+else:
+    @app.get("/")
+    def root() -> dict[str, Any]:
+        return {"service": "BidAgent Platform", "docs": "/docs", "frontend": "尚未构建（platform/web）"}

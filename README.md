@@ -1,10 +1,22 @@
-# bid-agent（团队内部版 v0.6）
+# BidAgent（桌面版 v0.6 + 平台版 0.1）
 
 把“采购文件 → 响应清单”“投标文件 → 风险清单”“资产库 → 商务/技术文件初稿”固化成可重复执行的工具，面向**投标团队内部自用**，不是一键生成整本标书的黑盒。
 
 > **仓库说明**：GitHub 仓库只包含源码、规则、测试、文档和构建脚本；不包含 `.doc`/`.docx`/`.xlsx` 标书、技术规范书与资产库工作簿、SQLite 资产库、生成的标书输出和 exe 成品。真实样例/资产目录属于团队私有数据，请勿提交。
 
-当前版本做六件事：
+## 平台版（私有化 Web，新增）
+
+面向外部/多个团队的 **FastAPI + React 私有化平台**，独立于桌面版：
+
+- 邀请制账号 + 生成配额；
+- 项目、文件、异步任务；
+- 平台默认模型 + 用户自有 OpenAI 兼容 Key（加密保存）；
+- **大模型按技术规范自动生成技术应答**：2.3～2.6 正文、技术规范逐条应答、技术评分点应答，并校验规范章节引用；
+- 生成技术文件 Word 下载。
+
+详见 [platform/README.md](platform/README.md)。桌面版继续保留为内部离线和调试工具。
+
+## 桌面版做六件事：
 
 1. **parse**：从采购公告/采购文件抽取本包的资格要求、评分点、否决条款、格式清单、证据要求、输入缺口；
 2. **check**：用响应清单检查商务/技术投标文件，输出高/中/低风险、依据、整改建议和人工核验清单；
@@ -382,7 +394,8 @@ dist\BidAgent\_internal\...
 3. **技术方案正文增强**：当前已能按技术规范书自动生成 2.3～2.6 初稿；下一步可接入历史技术标书风格、按评分点扩写“服务方案/工作进度”，并增加引用来源和人工复核标记，避免大段复述规范书。
 4. **业绩证据图片自动归属**：按项目名称把合同/发票/验真图片匹配到对应业绩，当前未自动做。
 5. **报价辅助**：折扣率/总价口径一致性校验，不自动定价。
-6. **多用户/部署**：共享资产库、只读/可写角色、exe 自动更新或配置同步。
+6. **平台生产化**：团队/组织、租户级共享资产库、对象存储、分布式任务队列、审计日志、HTTPS/限流、在线支付；当前平台是单用户隔离的私有化 MVP。
+7. **桌面版维护**：共享资产库、exe 自动更新或配置同步。
 
 ## 14. 目录结构
 
@@ -404,7 +417,8 @@ bid-agent/
     bizfill.py             # 商务文件自动填充（含资产目录图片匹配）
     techfill.py            # 技术文件自动填充（业绩/团队/简历/规范书段落）
     tech_spec.py           # 技术规范书解析（docx/doc，支持 Word 转换）
-    tech_narrative.py      # 技术标 2.3～2.6 段落生成
+    tech_narrative.py      # 技术标 2.3～2.6 确定性段落生成（桌面版）
+    llm_tech.py            # 大模型技术应答：正文/逐条应答/评分点应答/引用校验
     asset_search.py        # 资产目录图片按文件名匹配
     report.py              # Markdown / Word 报告
     service.py             # CLI/GUI/agent 共用的服务入口
@@ -428,11 +442,27 @@ bid-agent/
     test_bizfill.py        # 商务文件填充/资产图片测试
     test_techfill.py       # 技术文件生成测试
     test_tech_spec.py      # 技术规范书解析/段落生成测试
+    test_llm_tech.py       # 大模型技术应答生成测试
     test_appconfig.py      # 配置/DPAPI 测试
   out/sample-package/       # 本地生成的样例输出
     business/              # 商务文件初稿 + 填充报告
     technical/             # 技术文件初稿 + 填充报告
   dist/BidAgent/           # 打包后的 exe（build_exe 生成）
+  platform/                # 私有化 Web 平台
+    README.md              # 平台部署、API、限制
+    Dockerfile             # 多阶段构建（React + FastAPI）
+    docker-compose.yml
+    .env.example
+    backend/
+      app/
+        main.py            # FastAPI 路由
+        db.py              # SQLite
+        security.py        # 密码/会话/邀请码/配额/Key 加密
+        jobs.py            # 异步任务
+        llm_config.py      # 平台/用户模型配置
+        storage.py
+      tests/
+    web/                   # React + Vite 工作台
 ```
 
 ## 15. 原则
