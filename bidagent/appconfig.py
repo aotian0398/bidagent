@@ -27,6 +27,7 @@ DEFAULT_PROJECT = {
     "package": "",
     "biz": "",
     "tech": "",
+    "tech_spec": "",
     "asset_db": "",
     "asset_excel": "",
     "asset_root": "",

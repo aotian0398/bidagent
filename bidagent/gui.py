@@ -15,6 +15,7 @@ import tkwebui as ui  # 必须在 import tkinter 之前
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
+import json
 import queue
 import sys
 import threading
@@ -122,8 +123,8 @@ class BidAgentApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("BidAgent 标书助手")
-        self.root.geometry("1200x840")
-        self.root.minsize(1040, 720)
+        self.root.geometry("1200x880")
+        self.root.minsize(1040, 760)
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -214,15 +215,17 @@ class BidAgentApp:
                        [("Word 文档", "*.docx"), ("所有文件", "*.*")])
         self._file_row(pf, 1, "采购公告", "announcement", "open",
                        [("Word 文档", "*.docx"), ("所有文件", "*.*")])
-        ttk.Label(pf, text="分标/包").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=3)
+        self._file_row(pf, 2, "技术规范书（可选）", "tech_spec", "open",
+                       [("Word 文档", "*.docx *.doc"), ("所有文件", "*.*")])
+        ttk.Label(pf, text="分标/包").grid(row=3, column=0, sticky="w", padx=(0, 8), pady=3)
         pkg_entry = ttk.Entry(pf, textvariable=self.p_vars.setdefault("package", tk.StringVar()))
-        pkg_entry.grid(row=2, column=1, sticky="ew", pady=3)
+        pkg_entry.grid(row=3, column=1, sticky="ew", pady=3)
         btn_pkg = ttk.Button(pf, text="读取并选择分标/包…", command=self._action_load_packages)
-        btn_pkg.grid(row=2, column=2, padx=(8, 0), pady=3)
+        btn_pkg.grid(row=3, column=2, padx=(8, 0), pady=3)
         self.action_buttons.append(btn_pkg)
         self.pkg_info_var = tk.StringVar(value="（格式：分标编号/包号；可点右侧按钮从采购文件读取）")
         ttk.Label(pf, textvariable=self.pkg_info_var, style="Muted.TLabel", wraplength=1000).grid(
-            row=3, column=1, columnspan=2, sticky="w", pady=(0, 2))
+            row=4, column=1, columnspan=2, sticky="w", pady=(0, 2))
 
         bf = ttk.LabelFrame(t, text="2. 投标文件", padding=(10, 8))
         bf.grid(row=2, column=0, sticky="ew", pady=4)
@@ -300,20 +303,20 @@ class BidAgentApp:
             return self.p_vars.get(k, tk.StringVar()).get().strip()
         return ProjectContext(
             procurement=v("procurement"), announcement=v("announcement"), package=v("package"),
-            biz=v("biz"), tech=v("tech"), asset_db=v("asset_db"),
+            biz=v("biz"), tech=v("tech"), tech_spec=v("tech_spec"), asset_db=v("asset_db"),
             asset_root=v("asset_root"), out_root=v("out_root"),
         )
 
     def _collect_project(self) -> dict[str, str]:
         return {k: self.p_vars.get(k, tk.StringVar()).get().strip()
-                for k in ("procurement", "announcement", "package", "biz", "tech",
+                for k in ("procurement", "announcement", "package", "biz", "tech", "tech_spec",
                           "asset_db", "asset_excel", "asset_root", "out_root")}
 
     def _apply_project(self, cfg: dict[str, Any]):
         for k, v in cfg.items():
-            if k in ("procurement", "announcement", "package", "biz", "tech", "asset_db", "asset_excel", "asset_root", "out_root"):
+            if k in ("procurement", "announcement", "package", "biz", "tech", "tech_spec", "asset_db", "asset_excel", "asset_root", "out_root"):
                 self.p_vars.setdefault(k, tk.StringVar()).set(v or "")
-        for k in ("procurement", "announcement", "package", "biz", "tech", "asset_db", "asset_excel", "asset_root", "out_root"):
+        for k in ("procurement", "announcement", "package", "biz", "tech", "tech_spec", "asset_db", "asset_excel", "asset_root", "out_root"):
             self.p_vars.setdefault(k, tk.StringVar())
 
     def _save_project(self):
@@ -484,7 +487,7 @@ class BidAgentApp:
         return (
             str(cfg.get("base_url", "")), str(cfg.get("model", "")), str(cfg.get("api_key", "")),
             bool(cfg.get("use_tools", True)),
-            ctx.procurement, ctx.announcement, ctx.package, ctx.biz, ctx.tech,
+            ctx.procurement, ctx.announcement, ctx.package, ctx.biz, ctx.tech, ctx.tech_spec,
             ctx.asset_db, ctx.asset_root, ctx.out_root,
         )
 
@@ -621,22 +624,22 @@ class BidAgentApp:
 
 一、建议使用顺序
 1. “大模型配置”页：填 Base URL、API Key、模型名称，测试连接并保存（不配置也能用本地指令按钮）。
-2. “项目”页：选择采购文件、采购公告，填写或通过“读取并选择分标/包…”选择分标/包。
+2. “项目”页：选择采购文件、采购公告、技术规范书（可选），填写或通过“读取并选择分标/包…”选择分标/包。
 3. 选择商务/技术投标文件、资产库 DB（以及可选的资产库 Excel）。
 4. 选择“资产目录（图片）”：放营业执照、信用报告、审计报告、资质证书、专利等扫描件；程序会按文件名匹配并自动插入商务/技术文件。
 5. 先点“解析采购文件”，再点“生成商务文件”“生成技术文件”“检查标书”“审计资产库”。
 6. 或在“对话”页直接说：帮我做商务文件 / 帮我做技术文件 / 检查标书 / 看资产库缺口。
 
 二、对话能力
-· 解析采购文件 → 响应清单（资格、评分点、否决条款、格式清单、输入缺口）
+· 解析采购文件 → 响应清单（资格、评分点、否决条款、格式清单、输入缺口）；技术规范书一并解析
 · 生成商务文件初稿 → docx + 填充报告（待补/待确认/数据告警）
-· 生成技术文件初稿 → 技术偏差表、业绩、团队/简历、技术评分支撑框架
+· 生成技术文件初稿 → 技术偏差表、业绩、团队/简历、技术评分支撑框架；有技术规范书时自动填写2.3～2.6段落
 · 检查投标文件 → 风险报告 + 人工核验清单
 · 资产库审计 → 业绩证据、人员证书、证照有效期
 · 支持 OpenAI 兼容接口和工具调用；不支持工具的模型会自动退回本地指令模式。
 
 三、限制
-· 技术文件中的“对项目的理解/工作规划/质量保证/服务承诺”仍需结合技术规范书补写；价格文件不自动生成；不自动签章、不自动上传；
+· 技术规范书自动生成的2.3～2.6段落仍需逐段复核；未选择规范书时这些章节为待补充框架；价格文件不自动生成；不自动签章、不自动上传；
 · 不编造业绩、证书、人员、财务、信用；
 · 资产目录中匹配到的图片会自动插入；PDF、未匹配或命名不规范的，仍需人工插入；文档中所有【待补充】【待确认】标记必须人工处理；
 · 生成文件前请确认采购文件中的分标/包选择正确。
@@ -729,8 +732,8 @@ class BidAgentApp:
     def _require(self, *fields: str) -> bool:
         names = {
             "procurement": "采购文件", "package": "分标/包", "biz": "商务投标文件",
-            "tech": "技术投标文件", "asset_db": "资产库 DB", "asset_excel": "资产库 Excel",
-            "asset_root": "资产目录（图片）",
+            "tech": "技术投标文件", "tech_spec": "技术规范书", "asset_db": "资产库 DB",
+            "asset_excel": "资产库 Excel", "asset_root": "资产目录（图片）",
         }
         missing = [names.get(f, f) for f in fields if not self.p_vars.get(f, tk.StringVar()).get().strip()]
         if missing:
@@ -752,6 +755,9 @@ class BidAgentApp:
             if not self.p_vars["out_root"].get().strip():
                 self.p_vars["out_root"].set(ctx.out_dir)
             self._log(f"  项目：{pkg.get('project_name','')}")
+            ts = req.get("technical_spec") or {}
+            if ts:
+                self._log(f"  技术规范书：{ts.get('title','')}（{len(ts.get('sections',[]))} 节）")
             self._log(f"  输出：{ctx.out_dir}")
             for g in res.get("input_gaps", []):
                 self._log(f"  [输入缺口] {g.get('item')}：{g.get('impact')}")
@@ -760,7 +766,7 @@ class BidAgentApp:
         self._run_async("正在解析采购文件…",
                         lambda: service.parse_project(ctx.procurement, ctx.package,
                                                       announcement=ctx.announcement or None,
-                                                      out_dir=ctx.out_dir),
+                                                      out_dir=ctx.out_dir, tech_spec=ctx.tech_spec or None),
                         on_done=done)
 
     def _action_check(self):
@@ -773,7 +779,7 @@ class BidAgentApp:
         def work():
             if not os.path.exists(ctx.requirements_path):
                 service.parse_project(ctx.procurement, ctx.package,
-                                      announcement=ctx.announcement or None, out_dir=ctx.out_dir)
+                                      announcement=ctx.announcement or None, out_dir=ctx.out_dir, tech_spec=ctx.tech_spec or None)
             return service.check_project(
                 ctx.requirements_path, ctx.biz or None, ctx.tech or None, ctx.out_dir,
                 assets_db=ctx.asset_db if ctx.asset_db and os.path.exists(ctx.asset_db) else None,
@@ -799,7 +805,7 @@ class BidAgentApp:
         def work():
             if not os.path.exists(ctx.requirements_path):
                 service.parse_project(ctx.procurement, ctx.package,
-                                      announcement=ctx.announcement or None, out_dir=ctx.out_dir)
+                                      announcement=ctx.announcement or None, out_dir=ctx.out_dir, tech_spec=ctx.tech_spec or None)
             return service.fill_business_project(ctx.requirements_path, ctx.asset_db, ctx.business_dir,
                                                  asset_root=ctx.asset_root or None)
 
@@ -823,9 +829,17 @@ class BidAgentApp:
         self._save_project()
 
         def work():
-            if not os.path.exists(ctx.requirements_path):
+            need_parse = not os.path.exists(ctx.requirements_path)
+            if not need_parse and ctx.tech_spec and os.path.exists(ctx.tech_spec):
+                try:
+                    with open(ctx.requirements_path, "r", encoding="utf-8") as f:
+                        need_parse = not bool((json.load(f).get("technical_spec") or {}).get("sections"))
+                except Exception:
+                    need_parse = True
+            if need_parse:
                 service.parse_project(ctx.procurement, ctx.package,
-                                      announcement=ctx.announcement or None, out_dir=ctx.out_dir)
+                                      announcement=ctx.announcement or None,
+                                      out_dir=ctx.out_dir, tech_spec=ctx.tech_spec or None)
             return service.fill_technical_project(ctx.requirements_path, ctx.asset_db, ctx.technical_dir,
                                                   asset_root=ctx.asset_root or None)
 
@@ -834,6 +848,11 @@ class BidAgentApp:
             self._log("技术文件初稿已生成：")
             self._log(f"  业绩 {f.get('projects',0)} / 人员 {f.get('personnel',0)} / "
                       f"人员经历 {f.get('experiences',0)} / 证书 {f.get('certs',0)}")
+            ts = res.get("technical_spec") or {}
+            if ts:
+                self._log(f"  技术规范书：{ts.get('title','')}（{ts.get('section_count',0)} 节），已用于 2.3～2.6")
+            else:
+                self._log("  技术规范书：未接入，2.3～2.6 仍为待补充框架")
             self._log(f"  自动插入图片 {len(res.get('inserted_images',[]))} 张 / 待补 {len(res.get('placeholders',[]))} / 告警 {len(res.get('warnings',[]))}")
             for w in res.get("warnings", [])[:5]:
                 self._log(f"  [告警] {w}")
@@ -923,6 +942,7 @@ class BidAgentApp:
         self.chat_ctx_var.set(f"包：{s.get('分标/包') or '未选择'} ｜ 已解析：{parsed} ｜ 输出：{s.get('输出目录','')} ｜ 模式：{mode}")
         self.project_hint_var.set(
             f"采购文件：{'已选择' if s.get('采购文件') else '未选择'} ｜ "
+            f"技术规范书：{'已选择' if s.get('技术规范书') else '未选择'} ｜ "
             f"包：{s.get('分标/包') or '未选择'} ｜ 已解析：{parsed} ｜ 输出：{s.get('输出目录','')}"
         )
 

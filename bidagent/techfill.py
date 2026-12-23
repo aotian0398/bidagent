@@ -3,8 +3,8 @@
 
 确定性填充：封面、技术偏差表、业绩表、项目团队汇总/简历、企业履约基础、
 技术评分支撑材料索引。
-叙事类章节（对项目的理解/工作规划/质量保证/服务承诺）给出结构化框架与
-待补充标记，避免模型在没有技术规范书时编造服务细节。
+如果响应清单里已接入技术规范书，则用规范书章节自动生成 2.3～2.6 的段落；
+未接入时仍保留结构化框架与待补充标记，避免编造服务细节。
 """
 from __future__ import annotations
 
@@ -16,6 +16,13 @@ from docx import Document
 
 from .asset_search import AssetFinder
 from .assetlib import store
+from .tech_narrative import (
+    capability_blocks,
+    commitment_blocks,
+    planning_blocks,
+    understanding_blocks,
+)
+from .tech_spec import summary as spec_summary
 from .bizfill import (
     _add_page_footer,
     _cell_write,
@@ -123,6 +130,21 @@ def _tech_support_keywords(display: str) -> list[str]:
     return []
 
 
+def _render_blocks(doc, blocks: list[tuple]) -> None:
+    for block in blocks:
+        kind = block[0]
+        if kind == "p":
+            _para(doc, str(block[1]), size=9.7)
+        elif kind == "p_bold":
+            _para(doc, str(block[1]), bold=True, size=10)
+        elif kind == "bullets":
+            for item in block[1]:
+                _para(doc, "• " + str(item), size=9.5, indent=0.4)
+        elif kind == "table":
+            _, headers, rows, widths = block
+            _simple_table(doc, headers, rows, widths, font=8.4)
+
+
 def _render_report(r: dict[str, Any]) -> str:
     lines = ["# 技术文件自动填充报告", ""]
     lines.append(f"- 项目：{r.get('requirements_project','')}")
@@ -131,9 +153,15 @@ def _render_report(r: dict[str, Any]) -> str:
     lines.append(f"- 生成时间：{r.get('generated_at','')}")
     lines.append(f"- 输出文件：{r.get('output_docx','')}")
     lines.append(f"- 资产目录：{r.get('asset_root','') or '未指定'}")
+    ts = r.get("technical_spec") or {}
+    if ts:
+        lines.append(f"- 技术规范书：{ts.get('title','')}（{ts.get('section_count',0)} 节）")
+    else:
+        lines.append("- 技术规范书：未提供（技术标2.3～2.6保持待补充框架）")
     lines.append("")
     lines.append("## 自动填充内容")
     f = r.get("filled", {})
+    lines.append(f"- 技术规范书：{'已接入并用于2.3～2.6' if f.get('technical_spec') else '未接入'}")
     lines.append(f"- 主体信息：{'已填充' if f.get('entity') else '缺失'}")
     lines.append(f"- 业绩：{f.get('projects', 0)} 项")
     lines.append(f"- 人员：{f.get('personnel', 0)} 人")
@@ -171,7 +199,10 @@ def _render_report(r: dict[str, Any]) -> str:
     lines.append("")
     lines.append("## 提交前检查")
     lines.append("- 【待补充】/【待确认】标记必须人工处理；")
-    lines.append("- 对项目的理解、工作规划、质量保证、服务承诺必须结合第四章技术规范书重写；")
+    if f.get("technical_spec"):
+        lines.append("- 2.3～2.6 已按技术规范书自动生成初稿，请逐段复核，确保与项目实际、采购人最新口径和公司承诺一致；")
+    else:
+        lines.append("- 对项目的理解、工作规划、质量保证、服务承诺必须结合第四章技术规范书编写；")
     lines.append("- 项目团队证书、社保、业绩证据按原件核对；")
     lines.append("- 技术偏差表如实际存在偏离，请补表；")
     lines.append("- 打开 Word 后更新目录域。")
@@ -199,6 +230,7 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
     used_images: set = set()
     project = req.get("project", {})
     pkg = req.get("package", {})
+    spec = req.get("technical_spec") or None
     result: dict[str, Any] = {
         "generated_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "requirements_project": project.get("name", ""),
@@ -214,7 +246,10 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
             "certs": len(certs),
             "experiences": len(experiences),
             "licenses": len(licenses),
+            "technical_spec": bool(spec),
+            "spec_sections": len(spec.get("sections", [])) if spec else 0,
         },
+        "technical_spec": spec_summary(spec),
         "confirmations": [],
         "placeholders": [],
         "warnings": [],
@@ -282,60 +317,72 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
         _placeholder(doc, "待补充：主要人员简历")
 
     _heading(doc, "2.3 对项目的理解", 2)
-    _para(doc, f"本项目为{pkg.get('project_name','')}，采购编号{project.get('procurement_no','')}，"
-               f"分标/包 {pkg.get('lot_no','')}/{pkg.get('package_no','')}。", size=10)
-    _para(doc, "【待补充】请结合采购文件第四章技术规范书，补充以下内容：", size=9.8)
-    for text in (
-        "（一）项目背景、服务对象与服务边界；",
-        "（二）服务范围、数据范围、交付物及验收要求；",
-        "（三）本项目重点、难点及风险识别；",
-        "（四）我方理解与应对思路。",
-    ):
-        _para(doc, text, size=9.5, indent=0.4)
-    result["placeholders"].append("2.3 对项目的理解（需结合第四章技术规范书编写）")
+    if spec:
+        _render_blocks(doc, understanding_blocks(spec, req, entity))
+    else:
+        _para(doc, f"本项目为{pkg.get('project_name','')}，采购编号{project.get('procurement_no','')}，"
+                   f"分标/包 {pkg.get('lot_no','')}/{pkg.get('package_no','')}。", size=10)
+        _para(doc, "【待补充】请结合采购文件第四章技术规范书，补充以下内容：", size=9.8)
+        for text in (
+            "（一）项目背景、服务对象与服务边界；",
+            "（二）服务范围、数据范围、交付物及验收要求；",
+            "（三）本项目重点、难点及风险识别；",
+            "（四）我方理解与应对思路。",
+        ):
+            _para(doc, text, size=9.5, indent=0.4)
+        result["placeholders"].append("2.3 对项目的理解（需结合第四章技术规范书编写）")
 
     _heading(doc, "2.4 工作规划描述", 2)
-    _para(doc, "【待补充】请结合技术规范书和评分标准，说明总体工作安排、阶段划分、人员投入、"
-               "进度控制、质量控制与风险应对。", size=9.8)
-    _simple_table(
-        doc, ["阶段", "主要工作", "交付物/成果", "时间安排", "责任人"],
-        [["准备阶段", "【待补充】", "【待补充】", "【待补充】", "【待补充】"],
-         ["实施阶段", "【待补充】", "【待补充】", "【待补充】", "【待补充】"],
-         ["检查/验收阶段", "【待补充】", "【待补充】", "【待补充】", "【待补充】"],
-         ["服务结束/移交", "【待补充】", "【待补充】", "【待补充】", "【待补充】"]],
-        [2.2, 4.2, 3.2, 2.8, 2.2], font=8.5,
-    )
-    result["placeholders"].append("2.4 工作规划描述（阶段表与保证措施）")
+    if spec:
+        _render_blocks(doc, planning_blocks(spec, req, entity))
+    else:
+        _para(doc, "【待补充】请结合技术规范书和评分标准，说明总体工作安排、阶段划分、人员投入、"
+                   "进度控制、质量控制与风险应对。", size=9.8)
+        _simple_table(
+            doc, ["阶段", "主要工作", "交付物/成果", "时间安排", "责任人"],
+            [["准备阶段", "【待补充】", "【待补充】", "【待补充】", "【待补充】"],
+             ["实施阶段", "【待补充】", "【待补充】", "【待补充】", "【待补充】"],
+             ["检查/验收阶段", "【待补充】", "【待补充】", "【待补充】", "【待补充】"],
+             ["服务结束/移交", "【待补充】", "【待补充】", "【待补充】", "【待补充】"]],
+            [2.2, 4.2, 3.2, 2.8, 2.2], font=8.5,
+        )
+        result["placeholders"].append("2.4 工作规划描述（阶段表与保证措施）")
 
     _heading(doc, "2.5 履约能力及质量保证措施", 2)
-    _para(doc, "（一）履约能力基础", bold=True, size=10)
-    _para(doc, f"企业：{_value(entity.get('name'), True)}；员工总数 {_value(entity.get('employee_total'))} 人，"
-               f"其中技术人员 {_value(entity.get('technical_count'))} 人；"
-               f"高级工程师 {_value(entity.get('senior_engineer'))} 人、工程师 {_value(entity.get('engineer'))} 人、"
-               f"助理工程师 {_value(entity.get('assistant_engineer'))} 人、技术员 {_value(entity.get('technician'))} 人。",
-          size=9.5)
-    if licenses:
-        _para(doc, "现有资质/体系证书：" + "；".join(
-            f"{l.get('license_name','')}（{l.get('status','待核')}）" for l in licenses), size=9.2)
-    _para(doc, "（二）质量保证措施", bold=True, size=10)
-    _para(doc, "【待补充】请结合技术规范书和评分标准，补充质量控制流程、检查机制、问题闭环、"
-               "数据安全与保密措施。", size=9.5)
-    _para(doc, "（三）人员与设备保障", bold=True, size=10)
-    _para(doc, "【待补充】请补充项目人员投入、设备/工具、备份与应急安排。", size=9.5)
-    _para(doc, "（四）风险与应急", bold=True, size=10)
-    _para(doc, "【待补充】请补充进度、质量、人员、数据安全等风险及应对措施。", size=9.5)
-    result["placeholders"].append("2.5 履约能力及质量保证措施（除企业基础数据外）")
+    if spec:
+        _render_blocks(doc, capability_blocks(spec, req, entity, personnel, certs, projects, licenses))
+    else:
+        _para(doc, "（一）履约能力基础", bold=True, size=10)
+        _para(doc, f"企业：{_value(entity.get('name'), True)}；员工总数 {_value(entity.get('employee_total'))} 人，"
+                   f"其中技术人员 {_value(entity.get('technical_count'))} 人；"
+                   f"高级工程师 {_value(entity.get('senior_engineer'))} 人、工程师 {_value(entity.get('engineer'))} 人、"
+                   f"助理工程师 {_value(entity.get('assistant_engineer'))} 人、技术员 {_value(entity.get('technician'))} 人。",
+              size=9.5)
+        if licenses:
+            _para(doc, "现有资质/体系证书：" + "；".join(
+                f"{l.get('license_name','')}（{l.get('status','待核')}）" for l in licenses), size=9.2)
+        _para(doc, "（二）质量保证措施", bold=True, size=10)
+        _para(doc, "【待补充】请结合技术规范书和评分标准，补充质量控制流程、检查机制、问题闭环、"
+                   "数据安全与保密措施。", size=9.5)
+        _para(doc, "（三）人员与设备保障", bold=True, size=10)
+        _para(doc, "【待补充】请补充项目人员投入、设备/工具、备份与应急安排。", size=9.5)
+        _para(doc, "（四）风险与应急", bold=True, size=10)
+        _para(doc, "【待补充】请补充进度、质量、人员、数据安全等风险及应对措施。", size=9.5)
+        result["placeholders"].append("2.5 履约能力及质量保证措施（除企业基础数据外）")
 
     _heading(doc, "2.6 服务承诺", 2)
-    for text in (
-        "服务期限：按采购文件及合同约定执行（【待补充】具体服务期）。",
-        "人员投入：按本响应文件承诺配置项目团队；未经采购人同意不随意更换关键人员。",
-        "响应时效：【待补充】。",
-        "质量与保密：严格遵守采购人质量、保密和数据安全管理要求，按要求提交工作计划、月报及交付物。",
-        "配合验收：按采购文件、技术规范书和合同约定配合过程检查与最终验收。",
-    ):
-        _para(doc, text, size=9.6)
-    result["placeholders"].append("2.6 服务承诺（服务期、响应时效等具体承诺需补充）")
+    if spec:
+        _render_blocks(doc, commitment_blocks(spec, req, entity))
+    else:
+        for text in (
+            "服务期限：按采购文件及合同约定执行（【待补充】具体服务期）。",
+            "人员投入：按本响应文件承诺配置项目团队；未经采购人同意不随意更换关键人员。",
+            "响应时效：【待补充】。",
+            "质量与保密：严格遵守采购人质量、保密和数据安全管理要求，按要求提交工作计划、月报及交付物。",
+            "配合验收：按采购文件、技术规范书和合同约定配合过程检查与最终验收。",
+        ):
+            _para(doc, text, size=9.6)
+        result["placeholders"].append("2.6 服务承诺（服务期、响应时效等具体承诺需补充）")
 
     _heading(doc, "2.7 采购文件“投标人须知前附表附件一评审办法”技术评分标准涉及的支撑材料", 2)
     _para(doc, "以下按技术评分要素给出对应章节或支撑材料；标有【待补充】的需人工补入。", size=9.5)
@@ -363,14 +410,18 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
                 result["placeholders"].append(f"2.7.{idx} {display}支撑材料")
 
     _heading(doc, "2.8 采购文件“第四章技术规范书”规定的其他应提交的文件（如有）", 2)
-    tech_gap = any("技术规范书" in str(g.get("item", "")) for g in req.get("input_gaps", []))
-    if tech_gap:
+    if spec:
+        mentions_extra = any(k in str(spec.get("text", "")) for k in ("其他应提交", "其他文件", "附件"))
+        if mentions_extra:
+            _placeholder(doc, "技术规范书提及其他文件/附件，请按规范书逐项整理")
+            result["placeholders"].append("2.8 第四章技术规范书提及的其他文件/附件")
+        else:
+            _para(doc, "技术规范书未列明其他应提交文件；如项目单位另有要求，按其通知执行。", size=9.6)
+            result["confirmations"].append("技术规范书未列明其他强制附件，请复核后确认。")
+    else:
         _placeholder(doc, "待补充：第四章技术规范书未提供，无法确认是否还有其他强制附件")
         result["placeholders"].append("2.8 第四章技术规范书规定的其他文件")
         result["warnings"].append("技术规范书未提供，技术方案与强制附件要求无法逐条核验。")
-    else:
-        _placeholder(doc, "待补充：按第四章技术规范书逐项提供其他文件")
-        result["placeholders"].append("2.8 第四章技术规范书规定的其他文件")
 
     _heading(doc, "2.9 其他", 2)
     _placeholder(doc, "如采购文件要求，请在此补充合同履约及资信情况等其他材料")

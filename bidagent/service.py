@@ -32,11 +32,13 @@ def load_rules(path: Optional[str] = None) -> dict[str, Any]:
 
 def parse_project(procurement: str, package: str, announcement: Optional[str] = None,
                   out_dir: str = "out", rules: Optional[dict[str, Any]] = None,
-                  hints: Optional[list[dict[str, str]]] = None) -> dict[str, Any]:
+                  hints: Optional[list[dict[str, str]]] = None,
+                  tech_spec: Optional[str] = None) -> dict[str, Any]:
     rules = rules or load_rules()
     req = extract_requirements(
         procurement, package, announcement_path=announcement,
         hints=hints if hints is not None else rules.get("scoring_hints", []),
+        tech_spec_path=tech_spec,
     )
     os.makedirs(out_dir, exist_ok=True)
     req_path = os.path.join(out_dir, "requirements.json")

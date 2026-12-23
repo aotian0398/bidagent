@@ -99,6 +99,17 @@ def requirements_to_md(req: dict[str, Any], rules: dict[str, Any]) -> str:
     else:
         lines.append("无。")
     lines.append("")
+    ts = req.get("technical_spec")
+    if ts:
+        lines.append("### 技术规范书（已接入）")
+        lines.append(f"- 文件：{ts.get('source','')}")
+        lines.append(f"- 标题：{ts.get('title','')}")
+        hs = [f"{s.get('number','')} {s.get('title','')}".strip()
+              for s in ts.get("sections", []) if int(s.get("level", 1) or 1) <= 2]
+        if hs:
+            lines.append("- 一级/二级章节：" + "；".join(hs[:30]))
+        lines.append("- 已用于技术文件 2.3～2.6 段落自动生成；请结合项目实际复核。")
+        lines.append("")
 
     lines.append("## 三、通用资格要求")
     for q in req["qualifications"]["general"]:

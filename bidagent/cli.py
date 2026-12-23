@@ -5,7 +5,8 @@
   python -m bidagent.cli parse  --procurement 采购文件.docx --package LOT-001/2
   python -m bidagent.cli check  --requirements out/xx/requirements.json --biz 商务.docx --tech 技术.docx
   python -m bidagent.cli run    --procurement 采购文件.docx --announcement 采购公告.docx \
-                               --package LOT-001/2 --biz 商务.docx --tech 技术.docx --out out/xx
+                               --package LOT-001/2 --tech-spec 技术规范书.docx \
+                               --biz 商务.docx --tech 技术.docx --out out/xx
 """
 from __future__ import annotations
 
@@ -53,11 +54,14 @@ def cmd_parse(args: argparse.Namespace) -> int:
         args.package,
         announcement_path=args.announcement,
         hints=rules.get("scoring_hints", []),
+        tech_spec_path=getattr(args, "tech_spec", None),
     )
     outdir = _ensure_dir(args.out)
     save_json(req, os.path.join(outdir, "requirements.json"))
     _write_text(os.path.join(outdir, "requirements.md"), requirements_to_md(req, rules))
     s = req["stats"]
+    if req.get("technical_spec"):
+        print(f"  技术规范书：{req['technical_spec'].get('title','')}（{len(req['technical_spec'].get('sections',[]))} 节）")
     print(f"[parse] 响应清单已生成：{outdir}")
     print(f"  否决条款 {s['veto_count']} 条 / 格式清单 {s['format_item_count']} 项 / "
           f"商务评分 {s['business_scoring_count']} 项 / 技术评分 {s['technical_scoring_count']} 项")
@@ -91,6 +95,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         args.package,
         announcement_path=args.announcement,
         hints=rules.get("scoring_hints", []),
+        tech_spec_path=getattr(args, "tech_spec", None),
     )
     outdir = _ensure_dir(args.out)
     save_json(req, os.path.join(outdir, "requirements.json"))
@@ -225,6 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
     parse.add_argument("--procurement", required=True, help="采购文件 .docx")
     parse.add_argument("--announcement", default=None, help="采购公告 .docx（可选，但通用资格/截止时间通常在这里）")
     parse.add_argument("--package", required=True, help="分标/包，如 LOT-001/2")
+    parse.add_argument("--tech-spec", default=None, help="技术规范书 .docx 或 .doc（可选；接入后技术标2.3-2.6可自动生成）")
     parse.add_argument("--out", default="out/parse", help="输出目录")
     parse.set_defaults(func=cmd_parse)
 
@@ -242,6 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--procurement", required=True)
     run.add_argument("--announcement", default=None)
     run.add_argument("--package", required=True)
+    run.add_argument("--tech-spec", default=None, help="技术规范书 .docx 或 .doc（可选）")
     run.add_argument("--biz", default=None)
     run.add_argument("--tech", default=None)
     run.add_argument("--assets", default=None, help="资产库 SQLite（assets.db）")

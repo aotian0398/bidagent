@@ -22,6 +22,7 @@ class ProjectContext:
     package: str = ""
     biz: str = ""
     tech: str = ""
+    tech_spec: str = ""
     asset_db: str = ""
     asset_root: str = ""
     out_root: str = ""
@@ -72,6 +73,7 @@ def context_summary(ctx: ProjectContext) -> dict[str, Any]:
         "项目名称": project,
         "商务投标文件": _file_status(ctx.biz),
         "技术投标文件": _file_status(ctx.tech),
+        "技术规范书": _file_status(ctx.tech_spec),
         "资产库": _file_status(ctx.asset_db),
         "资产目录": _file_status(ctx.asset_root),
         "输出目录": ctx.out_dir,
@@ -151,7 +153,7 @@ SYSTEM_PROMPT = """你是“标书助手”，为投标团队制作、检查标�
 
 工作规则：
 1. 用户要制作商务文件：如果尚未解析，先调用 parse_procurement；然后调用 fill_business。不要跳过工具直接编造结果。
-   用户要制作技术文件：调用 fill_technical。技术方案中的“对项目的理解/工作规划/质量保证/服务承诺”需要第四章技术规范书，缺失时要提醒用户补充。
+   用户要制作技术文件：调用 fill_technical。若已在项目页选择技术规范书，工具会用它自动生成“对项目的理解/工作规划/质量保证/服务承诺”；若未选择，要提醒用户补充规范书，仍为待补充框架。
 2. 用户要检查标书：调用 check_bid；缺商务/技术文件时请用户先在项目页选择。
 3. 用户问资产库/业绩证据：调用 asset_audit。
 4. 工具返回【待补充】/【待确认】/告警时，必须如实告知用户，不能把初稿说成成品。
@@ -193,6 +195,18 @@ class BidAgent:
 
     def _ensure_requirements(self) -> tuple[Optional[dict[str, Any]], Optional[str]]:
         if os.path.exists(self.ctx.requirements_path):
+            # 用户补选了技术规范书，但旧 requirements 里还没有：重解析一次。
+            if self.ctx.tech_spec and os.path.exists(self.ctx.tech_spec):
+                try:
+                    with open(self.ctx.requirements_path, "r", encoding="utf-8") as f:
+                        if not (json.load(f).get("technical_spec") or {}).get("sections"):
+                            self.progress("检测到新技术规范书，重新解析采购文件…")
+                            res = self._parse()
+                            if not res.get("ok"):
+                                return None, res.get("error", "解析失败")
+                            return res, None
+                except Exception:
+                    pass
             return None, None
         if not self.ctx.procurement:
             return None, "尚未选择采购文件"
@@ -212,7 +226,8 @@ class BidAgent:
         self.progress("正在解析采购公告/采购文件…")
         r = service.parse_project(self.ctx.procurement, self.ctx.package,
                                   announcement=self.ctx.announcement or None,
-                                  out_dir=self.ctx.out_dir)
+                                  out_dir=self.ctx.out_dir,
+                                  tech_spec=self.ctx.tech_spec or None)
         req = r["requirements"]
         pkg = req.get("package", {})
         return {
@@ -225,6 +240,9 @@ class BidAgent:
             "项目名称": pkg.get("project_name", ""),
             "评分权重": pkg.get("weights") or {},
             "否决条款数": (req.get("stats") or {}).get("veto_count", 0),
+            "技术规范书": ({"title": (req.get("technical_spec") or {}).get("title", ""),
+                              "sections": len((req.get("technical_spec") or {}).get("sections", []))}
+                            if req.get("technical_spec") else None),
             "输入缺口": [{"材料": g.get("item"), "影响": g.get("impact")} for g in req.get("input_gaps", [])],
         }
 
@@ -303,6 +321,7 @@ class BidAgent:
             "输出Word": r["output_docx"],
             "填充报告": r["report_md"],
             "已填充": r["filled"],
+            "technical_spec": r.get("technical_spec") or {},
             "自动插入图片": r.get("inserted_images", []),
             "待补充": r["placeholders"],
             "待确认": r["confirmations"],
@@ -470,6 +489,11 @@ class BidAgent:
         if doc_label == "技术文件":
             lines.append(f"- 已填：业绩 {f.get('projects',0)} / 人员 {f.get('personnel',0)} / "
                          f"人员经历 {f.get('experiences',0)} / 证书记录 {f.get('certs',0)} / 证照 {f.get('licenses',0)}")
+            ts = r.get("technical_spec") or {}
+            if ts.get("section_count"):
+                lines.append(f"- 技术规范书：{ts.get('title','')}（{ts.get('section_count',0)} 节），已用于正文段落")
+            else:
+                lines.append("- 技术规范书：未接入，2.3～2.6 仍为待补充框架")
         else:
             lines.append(f"- 已填：主体/负责人 {f.get('leaders',0)} / 股东 {f.get('shareholders',0)} / "
                          f"财务年度 {f.get('finance_years',0)} / 业绩 {f.get('projects',0)} / 证照 {f.get('licenses',0)}")

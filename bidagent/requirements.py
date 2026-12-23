@@ -15,6 +15,7 @@ import re
 from typing import Any, Optional
 
 from .docx_io import Block, DocModel, TableData, find_table, load_docx, norm
+from .tech_spec import load_technical_spec
 
 
 # ---------------------------------------------------------------------------
@@ -529,7 +530,8 @@ def _section_is_separate_volume(doc: DocModel, chapter: str, title: str) -> Opti
     return None
 
 
-def _input_gaps(proc: DocModel, ann: Optional[DocModel], qual: dict[str, Any]) -> list[dict[str, str]]:
+def _input_gaps(proc: DocModel, ann: Optional[DocModel], qual: dict[str, Any],
+                tech_spec: Optional[dict[str, Any]] = None) -> list[dict[str, str]]:
     gaps = []
     if not qual["special"]["available"]:
         gaps.append({
@@ -545,7 +547,7 @@ def _input_gaps(proc: DocModel, ann: Optional[DocModel], qual: dict[str, Any]) -
             "impact": "商务偏差、合同付款/违约/知识产权等条款无法审查。",
         })
     ts = _section_is_separate_volume(proc, "第四章", "技术规范书")
-    if ts is not False:
+    if ts is not False and not tech_spec:
         gaps.append({
             "item": "第四章 技术规范书",
             "reason": "采购文件注明“单独成册”，输入文件中只有占位说明。",
@@ -563,9 +565,11 @@ def extract_requirements(
     package_spec: str,
     announcement_path: Optional[str] = None,
     hints: Optional[list[dict[str, str]]] = None,
+    tech_spec_path: Optional[str] = None,
 ) -> dict[str, Any]:
     proc = load_docx(procurement_path)
     ann = load_docx(announcement_path) if announcement_path else None
+    tech_spec = load_technical_spec(tech_spec_path) if tech_spec_path else None
 
     project = _project_info(proc, ann)
     package = _package_info(proc, package_spec)
@@ -574,7 +578,7 @@ def extract_requirements(
     veto = _veto_clauses(proc)
     fmt = _format_checklist(proc)
     evidence = _evidence_requirements(proc, ann)
-    gaps = _input_gaps(proc, ann, qual)
+    gaps = _input_gaps(proc, ann, qual, tech_spec=tech_spec)
 
     # 授权委托书是否需要（有的项目无需提供）
     authorization_required = True
@@ -586,6 +590,7 @@ def extract_requirements(
                 authorization_required = True
     project["authorization_required"] = authorization_required
     project["uncertain_special_qualification"] = not qual["special"]["available"]
+    project["technical_spec_provided"] = bool(tech_spec)
 
     return {
         "schema_version": "1.0",
@@ -593,6 +598,7 @@ def extract_requirements(
         "source_files": {
             "procurement": procurement_path,
             "announcement": announcement_path or "",
+            "technical_spec": tech_spec.get("source", "") if tech_spec else "",
         },
         "project": project,
         "package": package,
@@ -601,6 +607,7 @@ def extract_requirements(
         "veto_clauses": veto,
         "format_checklist": fmt,
         "evidence_requirements": evidence,
+        "technical_spec": tech_spec,
         "input_gaps": gaps,
         "stats": {
             "veto_count": len(veto),

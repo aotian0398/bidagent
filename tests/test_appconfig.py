@@ -47,6 +47,7 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(cfg["procurement"], "a.docx")
                 self.assertEqual(cfg["package"], "X/1")
                 self.assertEqual(cfg["asset_excel"], "")
+                self.assertEqual(cfg["tech_spec"], "")
             finally:
                 if old is None:
                     os.environ.pop("BID_AGENT_HOME", None)
