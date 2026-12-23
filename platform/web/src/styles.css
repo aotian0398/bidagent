@@ -174,3 +174,15 @@ button.ghost.danger { color: var(--danger); }
 .badge.approved { background: #e6f6ee; color: var(--success); }
 .badge.rejected { background: #fdeaea; color: var(--danger); }
 .review-banner { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: #eef6ff; border: 1px solid #cfe2f7; border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }
+
+.job-history-list { display: flex; flex-direction: column; gap: 6px; }
+.job-history-row { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; border: 1px solid var(--border); background: #fff; border-radius: 9px; padding: 8px 10px; text-align: left; font-size: 13px; }
+.job-history-row:hover, .job-history-row.active { border-color: #b8cfe7; background: #fbfdff; }
+.finding-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.finding-item { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: #fbfdff; }
+.finding-head { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-bottom: 4px; }
+.finding-item p { margin: 4px 0; font-size: 12px; line-height: 1.6; }
+.severity { display: inline-block; min-width: 28px; text-align: center; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 999px; }
+.severity.high { background: #fdeaea; color: var(--danger); }
+.severity.medium { background: #fff7e6; color: var(--warn); }
+.severity.low { background: #eef2f7; color: #516173; }

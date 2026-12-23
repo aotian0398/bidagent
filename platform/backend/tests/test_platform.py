@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 import io
+import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
+import zipfile
 
 from cryptography.fernet import Fernet
 from docx import Document
+from PIL import Image
 
 DATA_DIR = tempfile.mkdtemp(prefix="bidagent-platform-test-")
 os.environ["BIDAGENT_DATA_DIR"] = DATA_DIR
@@ -21,6 +25,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import drafts  # noqa: E402
 from app.main import app  # noqa: E402
+from bidagent.assetlib.store import init_db  # noqa: E402
 
 
 def _docx_bytes() -> bytes:
@@ -41,6 +46,33 @@ def _style_docx_bytes() -> bytes:
     doc.add_paragraph("我方按启动、实施、收尾三个阶段组织工作，并明确人员职责和交付节点。")
     doc.save(bio)
     return bio.getvalue()
+
+
+def _asset_db_bytes() -> bytes:
+    path = os.path.join(DATA_DIR, "assets-test.db")
+    if not os.path.exists(path):
+        init_db(path)
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _asset_zip_bytes() -> bytes:
+    bio = io.BytesIO()
+    img = io.BytesIO()
+    Image.new("RGB", (8, 8), (255, 255, 255)).save(img, format="PNG")
+    with zipfile.ZipFile(bio, "w") as zf:
+        zf.writestr("licenses/license.png", img.getvalue())
+    return bio.getvalue()
+
+
+def _wait_job(client, headers, job_id, timeout=30):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        j = client.get(f"/api/jobs/{job_id}", headers=headers).json()
+        if j["status"] in ("completed", "failed"):
+            return j
+        time.sleep(0.1)
+    raise AssertionError("任务超时")
 
 
 class PlatformApiTest(unittest.TestCase):
@@ -96,6 +128,58 @@ class PlatformApiTest(unittest.TestCase):
                               data={"kind": "asset_db"},
                               files={"file": ("bad.db", b"not a sqlite db", "application/octet-stream")})
             self.assertEqual(bad.status_code, 400)
+
+            db_up = client.post(f"/api/projects/{pid}/files", headers=uh,
+                                data={"kind": "asset_db"},
+                                files={"file": ("assets.db", _asset_db_bytes(), "application/octet-stream")})
+            self.assertEqual(db_up.status_code, 200, db_up.text)
+            zip_up = client.post(f"/api/projects/{pid}/files", headers=uh,
+                                 data={"kind": "asset_zip"},
+                                 files={"file": ("assets.zip", _asset_zip_bytes(), "application/zip")})
+            self.assertEqual(zip_up.status_code, 200, zip_up.text)
+            self.assertEqual(zip_up.json()["extracted_files"], 1)
+
+            out_dir = os.path.join(DATA_DIR, "projects", str(pid), "out")
+            os.makedirs(out_dir, exist_ok=True)
+            req = {
+                "project": {"name": "测试项目", "procurement_no": "TEST-001",
+                            "authorization_required": True},
+                "package": {"lot_no": "LOT-001", "package_no": "2", "project_name": "测试项目"},
+                "input_gaps": [],
+            }
+            with open(os.path.join(out_dir, "requirements.json"), "w", encoding="utf-8") as f:
+                json.dump(req, f, ensure_ascii=False)
+
+            r = client.post(f"/api/projects/{pid}/asset-audit", headers=uh)
+            self.assertEqual(r.status_code, 200, r.text)
+            audit_job = _wait_job(client, uh, r.json()["job_id"])
+            self.assertEqual(audit_job["status"], "completed", audit_job.get("error"))
+            self.assertIn("audit", audit_job["result"])
+            self.assertTrue(audit_job["result"]["download_url"])
+            audit_dl = client.get(audit_job["result"]["download_url"], headers=uh)
+            self.assertEqual(audit_dl.status_code, 200)
+            self.assertIn("资产库审计报告", audit_dl.content.decode("utf-8"))
+
+            r = client.post(f"/api/projects/{pid}/fill-business", headers=uh)
+            self.assertEqual(r.status_code, 200, r.text)
+            biz_job = _wait_job(client, uh, r.json()["job_id"])
+            self.assertEqual(biz_job["status"], "completed", biz_job.get("error"))
+            self.assertIn("filled", biz_job["result"])
+            self.assertTrue(biz_job["result"]["download_url"])
+            self.assertTrue(biz_job["result"]["asset_root_used"])
+
+            for kind, name in (("bid_business", "biz.docx"), ("bid_technical", "tech.docx")):
+                r = client.post(f"/api/projects/{pid}/files", headers=uh, data={"kind": kind},
+                                files={"file": (name, _docx_bytes(), "application/octet-stream")})
+                self.assertEqual(r.status_code, 200, r.text)
+            r = client.post(f"/api/projects/{pid}/check", headers=uh)
+            self.assertEqual(r.status_code, 200, r.text)
+            check_job = _wait_job(client, uh, r.json()["job_id"])
+            self.assertEqual(check_job["status"], "completed", check_job.get("error"))
+            self.assertTrue(check_job["result"]["summary"]["total_findings"] > 0)
+            self.assertTrue(check_job["result"]["download_url"])
+            check_dl = client.get(check_job["result"]["download_url"], headers=uh)
+            self.assertEqual(check_dl.status_code, 200)
 
             fake_llm = {
                 "narrative": {"2.3": ["初稿段落一", "初稿段落二"], "2.4": ["初稿工作规划"],

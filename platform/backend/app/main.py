@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import mimetypes
 import os
 import shutil
 import uuid
@@ -64,9 +65,12 @@ def _job_public(job: dict[str, Any], user_id: int, *, full: bool = False) -> dic
         except Exception:
             result = {}
     if result:
-        if result.get("output_docx"):
+        download_path = result.get("output_docx") or result.get("report_docx") or result.get("download_path")
+        if download_path:
             result["download_url"] = f"/api/jobs/{job['id']}/download"
-        for key in ("output_docx", "report_md", "result_json", "requirements_json", "requirements_md"):
+            result.setdefault("download_name", os.path.basename(download_path))
+        for key in ("output_docx", "report_docx", "download_path", "report_md", "result_json",
+                    "requirements_json", "requirements_md", "findings_json"):
             result.pop(key, None)
         if not full:
             result.pop("llm_content", None)
@@ -106,7 +110,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="BidAgent Platform", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="BidAgent Platform", version="0.3.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins(),
@@ -118,7 +122,7 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "service": "bidagent-platform", "version": "0.2.0"}
+    return {"ok": True, "service": "bidagent-platform", "version": "0.3.0"}
 
 
 # ------------------------------ auth ------------------------------
@@ -376,25 +380,71 @@ async def upload_file(project_id: int, kind: str = Form(...), file: UploadFile =
             except OSError:
                 pass
             raise HTTPException(status_code=400, detail=msg)
-    col = {
-        "procurement": "procurement_path",
-        "announcement": "announcement_path",
-        "tech_spec": "tech_spec_path",
-        "asset_db": "asset_db_path",
-    }[kind]
+    extracted = 0
+    if kind == "asset_zip":
+        root = storage.asset_root_dir(project_id)
+        try:
+            extracted = storage.extract_asset_zip(dest, root)
+        except Exception as e:
+            try:
+                dest.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise HTTPException(status_code=400, detail=f"资产图片 ZIP 解压失败：{e}")
+        col = "asset_root_path"
+        value = str(root)
+    else:
+        col = {
+            "procurement": "procurement_path",
+            "announcement": "announcement_path",
+            "tech_spec": "tech_spec_path",
+            "asset_db": "asset_db_path",
+            "bid_business": "bid_business_path",
+            "bid_technical": "bid_technical_path",
+        }[kind]
+        value = str(dest)
     db.execute(f"INSERT INTO files(user_id, project_id, kind, original_name, path, size, sha256, created_at) "
                "VALUES(?,?,?,?,?,?,?,?)",
                (project["user_id"], project_id, kind, original, str(dest), size, sha.hexdigest(), db.now()))
-    db.execute(f"UPDATE projects SET {col}=?, updated_at=? WHERE id=?", (str(dest), db.now(), project_id))
-    return {"ok": True, "kind": kind, "original_name": original, "size": size}
+    db.execute(f"UPDATE projects SET {col}=?, updated_at=? WHERE id=?", (value, db.now(), project_id))
+    return {"ok": True, "kind": kind, "original_name": original, "size": size,
+            "extracted_files": extracted}
 
 
 # ------------------------------ jobs ------------------------------
 @app.post("/api/projects/{project_id}/parse")
 def start_parse(project: dict[str, Any] = Depends(deps.get_owned_project)) -> dict[str, Any]:
-    if not project.get("procurement_path") or not project.get("tech_spec_path") or not project.get("package"):
-        raise HTTPException(status_code=400, detail="请先上传采购文件、技术规范书并填写分标/包")
+    if not project.get("procurement_path") or not project.get("package"):
+        raise HTTPException(status_code=400, detail="请先上传采购文件并填写分标/包")
     job_id = jobs.create_job(project["user_id"], project["id"], "parse")
+    return {"job_id": job_id}
+
+
+@app.post("/api/projects/{project_id}/asset-audit")
+def start_asset_audit(project: dict[str, Any] = Depends(deps.get_owned_project)) -> dict[str, Any]:
+    if not project.get("asset_db_path") or not os.path.isfile(project["asset_db_path"]):
+        raise HTTPException(status_code=400, detail="请先上传资产库数据库（assets.db）")
+    job_id = jobs.create_job(project["user_id"], project["id"], "asset_audit")
+    return {"job_id": job_id}
+
+
+@app.post("/api/projects/{project_id}/fill-business")
+def start_fill_business(project: dict[str, Any] = Depends(deps.get_owned_project)) -> dict[str, Any]:
+    if not project.get("procurement_path") or not project.get("package"):
+        raise HTTPException(status_code=400, detail="请先上传采购文件并填写分标/包")
+    if not project.get("asset_db_path") or not os.path.isfile(project["asset_db_path"]):
+        raise HTTPException(status_code=400, detail="请先上传资产库数据库（assets.db）")
+    job_id = jobs.create_job(project["user_id"], project["id"], "fill_business")
+    return {"job_id": job_id}
+
+
+@app.post("/api/projects/{project_id}/check")
+def start_check(project: dict[str, Any] = Depends(deps.get_owned_project)) -> dict[str, Any]:
+    if not project.get("procurement_path") or not project.get("package"):
+        raise HTTPException(status_code=400, detail="请先上传采购文件并填写分标/包")
+    if not project.get("bid_business_path") and not project.get("bid_technical_path"):
+        raise HTTPException(status_code=400, detail="请先上传要检查的商务投标文件和/或技术投标文件")
+    job_id = jobs.create_job(project["user_id"], project["id"], "check_bid")
     return {"job_id": job_id}
 
 
@@ -442,11 +492,20 @@ def download(job_id: str, user: dict[str, Any] = Depends(deps.get_current_user))
         result = json.loads(row.get("result_json") or "{}")
     except Exception:
         result = {}
-    path = result.get("output_docx")
+    path = result.get("output_docx") or result.get("report_docx") or result.get("download_path")
     if not path or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="文件不存在")
-    return FileResponse(path, filename=os.path.basename(path),
-                        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    filename = result.get("download_name") or os.path.basename(path)
+    lower = filename.lower()
+    if lower.endswith(".docx"):
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    elif lower.endswith(".md"):
+        media_type = "text/markdown; charset=utf-8"
+    elif lower.endswith(".json"):
+        media_type = "application/json"
+    else:
+        media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return FileResponse(path, filename=filename, media_type=media_type)
 
 
 # ------------------------------ review workbench ------------------------------

@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: platform/Dockerfile
-    image: bidagent-platform:0.2.0
+    image: bidagent-platform:0.3.0
     env_file:
       - .env
     ports:

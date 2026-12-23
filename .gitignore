@@ -252,3 +252,6 @@ platform/web/node_modules/
 platform/web/.vite/
 platform/web/dist/
 platform/backend/.pytest_cache/
+
+# 上传的资产图片压缩包等
+*.zip

@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS projects (
   announcement_path TEXT NOT NULL DEFAULT '',
   tech_spec_path TEXT NOT NULL DEFAULT '',
   asset_db_path TEXT NOT NULL DEFAULT '',
+  bid_business_path TEXT NOT NULL DEFAULT '',
+  bid_technical_path TEXT NOT NULL DEFAULT '',
+  asset_root_path TEXT NOT NULL DEFAULT '',
   out_dir TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -160,6 +163,11 @@ def init_db() -> None:
     con = connect()
     try:
         con.executescript(SCHEMA)
+        # 兼容旧版本数据库：补齐项目表新增列
+        cols = {r[1] for r in con.execute("PRAGMA table_info(projects)").fetchall()}
+        for col in ("bid_business_path", "bid_technical_path", "asset_root_path"):
+            if col not in cols:
+                con.execute(f"ALTER TABLE projects ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         con.commit()
     finally:
         con.close()

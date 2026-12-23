@@ -5,9 +5,18 @@ const FILE_KINDS = [
   { kind: 'announcement', label: '采购公告', accept: '.docx', hint: '采购公告 .docx（可选）' },
   { kind: 'tech_spec', label: '技术规范书', accept: '.docx,.doc', hint: '技术规范书 .docx / .doc' },
   { kind: 'asset_db', label: '资产库 DB', accept: '.db,.sqlite,.sqlite3', hint: 'assets.db' },
+  { kind: 'asset_zip', label: '资产图片目录', accept: '.zip', hint: '营业执照/证书/报告图片或 PDF 的 ZIP 包' },
+  { kind: 'bid_business', label: '商务投标文件', accept: '.docx', hint: '待检查的商务投标文件 .docx' },
+  { kind: 'bid_technical', label: '技术投标文件', accept: '.docx', hint: '待检查的技术投标文件 .docx' },
 ]
 
-const JOB_LABEL = { parse: '解析', generate_technical: '生成技术文件' }
+const JOB_LABEL = {
+  parse: '解析采购文件',
+  generate_technical: '生成技术文件',
+  fill_business: '生成商务标',
+  check_bid: '标书检查',
+  asset_audit: '资产库审计',
+}
 const JOB_STATUS = {
   queued: '排队中',
   running: '执行中',
@@ -230,6 +239,12 @@ function JobPanel({ job, token, onDownload, onReview, error }) {
   const result = job.result || {}
   const llm = result.llm_content || {}
   const narrative = llm.narrative || {}
+  const audit = result.audit || {}
+  const checkSummary = result.summary || {}
+  const isTechnical = job.type === 'generate_technical'
+  const isBusiness = job.type === 'fill_business'
+  const isCheck = job.type === 'check_bid'
+  const isAudit = job.type === 'asset_audit'
   return (
     <section className="card job-card">
       <div className="row-between">
@@ -237,10 +252,17 @@ function JobPanel({ job, token, onDownload, onReview, error }) {
           <h3>{JOB_LABEL[job.type] || job.type}</h3>
           <div className={`badge ${job.status}`}>{JOB_STATUS[job.status] || job.status}</div>
         </div>
-        {job.status === 'completed' && job.type === 'generate_technical' && (
+        {job.status === 'completed' && (result.download_url || isTechnical) && (
           <div className="actions">
-            <button className="ghost" onClick={() => onDownload(job.id)}>下载初稿</button>
-            {result.draft_id && <button className="primary" onClick={() => onReview(result.draft_id)}>进入人工复核</button>}
+            {result.download_url && (
+              <button className={isTechnical ? 'ghost' : 'primary'}
+                      onClick={() => onDownload(job.id, result.download_name)}>
+                {isAudit ? '下载审计报告' : isCheck ? '下载检查报告' : isBusiness ? '下载商务标' : '下载初稿'}
+              </button>
+            )}
+            {isTechnical && result.draft_id && (
+              <button className="primary" onClick={() => onReview(result.draft_id)}>进入人工复核</button>
+            )}
           </div>
         )}
       </div>
@@ -252,7 +274,7 @@ function JobPanel({ job, token, onDownload, onReview, error }) {
       )}
       {job.status === 'failed' && <div className="error">{job.error || '任务失败'}</div>}
       {error && <div className="error">{error}</div>}
-      {job.status === 'completed' && result.kind === 'generate_technical' && (
+      {job.status === 'completed' && isTechnical && (
         <div className="job-result">
           <div className="summary-grid">
             <div><span className="muted tiny">业绩</span><b>{result.filled?.projects ?? '-'}</b></div>
@@ -323,6 +345,155 @@ function JobPanel({ job, token, onDownload, onReview, error }) {
           )}
         </div>
       )}
+      {job.status === 'completed' && isBusiness && (
+        <div className="job-result">
+          <div className="summary-grid">
+            <div><span className="muted tiny">业绩</span><b>{result.filled?.projects ?? 0}</b></div>
+            <div><span className="muted tiny">证照</span><b>{result.filled?.licenses ?? 0}</b></div>
+            <div><span className="muted tiny">待补</span><b>{result.placeholders?.length ?? 0}</b></div>
+            <div><span className="muted tiny">告警</span><b>{result.warnings?.length ?? 0}</b></div>
+          </div>
+          <p className="muted">主体信息：{result.filled?.entity ? '已填充' : '缺失'} · 负责人 {result.filled?.leaders ?? 0} 人 · 财务年度 {result.filled?.finance_years ?? 0} 个 · 已插入图片 {result.inserted_images?.length ?? 0} 张{result.asset_root_used ? ' · 已使用资产图片目录' : ''}</p>
+          {result.placeholders?.length > 0 && (
+            <details open>
+              <summary>需人工补充的材料（{result.placeholders.length}）</summary>
+              <ul>{result.placeholders.map((x, i) => <li key={i}>{x}</li>)}</ul>
+            </details>
+          )}
+          {result.confirmations?.length > 0 && (
+            <details>
+              <summary>需核实事项（{result.confirmations.length}）</summary>
+              <ul>{result.confirmations.map((x, i) => <li key={i}>{x}</li>)}</ul>
+            </details>
+          )}
+          {result.warnings?.length > 0 && (
+            <details>
+              <summary>数据告警（{result.warnings.length}）</summary>
+              <ul>{result.warnings.map((x, i) => <li key={i}>{x}</li>)}</ul>
+            </details>
+          )}
+          {result.inserted_images?.length > 0 && (
+            <details>
+              <summary>自动插入的图片（{result.inserted_images.length}）</summary>
+              <ul>{result.inserted_images.map((x, i) => <li key={i}>{x.section}：{x.file}</li>)}</ul>
+            </details>
+          )}
+        </div>
+      )}
+      {job.status === 'completed' && isCheck && (
+        <div className="job-result">
+          <div className="summary-grid">
+            <div><span className="muted tiny">自动发现</span><b>{checkSummary.total_findings ?? 0}</b></div>
+            <div><span className="muted tiny">高风险</span><b>{checkSummary.high ?? 0}</b></div>
+            <div><span className="muted tiny">中风险</span><b>{checkSummary.medium ?? 0}</b></div>
+            <div><span className="muted tiny">人工核验</span><b>{checkSummary.manual_checks ?? 0}</b></div>
+          </div>
+          {result.findings?.length > 0 ? (
+            <details open>
+              <summary>检查发现（{result.findings.length}）</summary>
+              <div className="finding-list">
+                {result.findings.map((x, i) => (
+                  <div className="finding-item" key={x.id || i}>
+                    <div className="finding-head">
+                      <span className={`severity ${x.severity === '高' ? 'high' : x.severity === '中' ? 'medium' : 'low'}`}>{x.severity}</span>
+                      <b>{x.id} {x.title}</b>
+                    </div>
+                    {x.detail && <p>{x.detail}</p>}
+                    {x.action && <p className="muted">整改建议：{x.action}</p>}
+                    {x.requirement_ref && <p className="muted tiny">依据：{x.requirement_ref}</p>}
+                  </div>
+                ))}
+              </div>
+            </details>
+          ) : <p className="muted">没有自动发现项。</p>}
+          {result.manual_checks?.length > 0 && (
+            <details>
+              <summary>人工核验清单（{result.manual_checks.length}）</summary>
+              <ul>
+                {result.manual_checks.map((x, i) => (
+                  <li key={x.id || i}><b>{x.item}</b>{x.point ? `：${x.point}` : ''}{x.where ? `（位置：${x.where}）` : ''}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {result.input_gaps?.length > 0 && (
+            <details>
+              <summary>输入缺口（{result.input_gaps.length}）</summary>
+              <ul>{result.input_gaps.map((x, i) => <li key={i}>{x.item || x}</li>)}</ul>
+            </details>
+          )}
+        </div>
+      )}
+      {job.status === 'completed' && isAudit && (
+        <div className="job-result">
+          <div className="summary-grid">
+            <div><span className="muted tiny">业绩</span><b>{audit.counts?.projects ?? 0}</b></div>
+            <div><span className="muted tiny">人员</span><b>{audit.counts?.personnel ?? 0}</b></div>
+            <div><span className="muted tiny">证照</span><b>{audit.counts?.licenses ?? 0}</b></div>
+            <div><span className="muted tiny">证书</span><b>{audit.counts?.personnel_certs ?? 0}</b></div>
+          </div>
+          <p className="muted">
+            业绩证据齐全 {audit.project_evidence?.complete ?? 0} / {audit.project_evidence?.total ?? 0} ·
+            人员无证书 {audit.personnel?.missing_cert?.length ?? 0} 人 ·
+            证照需关注 {audit.licenses?.attention?.length ?? 0} 条 ·
+            证书需关注 {audit.certs?.attention?.length ?? 0} 条
+          </p>
+          {audit.project_evidence?.missing?.length > 0 && (
+            <details open>
+              <summary>业绩证据待补（{audit.project_evidence.missing.length}）</summary>
+              <ul>{audit.project_evidence.missing.map((x, i) => <li key={i}>{x.project_id} {x.name}：缺 {(x.missing || []).join('、')}</li>)}</ul>
+            </details>
+          )}
+          {audit.personnel?.missing_cert?.length > 0 && (
+            <details>
+              <summary>无证书记录人员（{audit.personnel.missing_cert.length}）</summary>
+              <p>{audit.personnel.missing_cert.join('、')}</p>
+            </details>
+          )}
+          {audit.licenses?.attention?.length > 0 && (
+            <details>
+              <summary>资质证照需关注（{audit.licenses.attention.length}）</summary>
+              <ul>{audit.licenses.attention.map((x, i) => <li key={i}>{x.name}：{x.reason}（有效期 {x.valid_to || '未填'}）</li>)}</ul>
+            </details>
+          )}
+          {audit.certs?.attention?.length > 0 && (
+            <details>
+              <summary>人员证书需关注（{audit.certs.attention.length}）</summary>
+              <ul>{audit.certs.attention.map((x, i) => <li key={i}>{x.name} / {x.cert}：{x.reason}（有效期 {x.valid_to || '未填'}）</li>)}</ul>
+            </details>
+          )}
+          {audit.orphan_evidence?.length > 0 && (
+            <details><summary>孤儿证据（{audit.orphan_evidence.length}）</summary><ul>{audit.orphan_evidence.map((x, i) => <li key={i}>{x.project_id || '空'} {x.name}</li>)}</ul></details>
+          )}
+        </div>
+      )}
+      {job.status === 'completed' && result.kind === 'parse' && result.input_gaps?.length > 0 && (
+        <div className="job-result">
+          <details>
+            <summary>输入缺口（{result.input_gaps.length}）</summary>
+            <ul>{result.input_gaps.map((x, i) => <li key={i}>{x.item || x}</li>)}</ul>
+          </details>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function JobHistory({ jobs, currentId, onSelect }) {
+  if (!jobs?.length) return null
+  return (
+    <section className="card job-history">
+      <h3>最近任务</h3>
+      <div className="job-history-list">
+        {jobs.slice(0, 12).map(j => (
+          <button key={j.id} className={`job-history-row ${j.id === currentId ? 'active' : ''}`}
+                  onClick={() => onSelect(j.id)}>
+            <span>{JOB_LABEL[j.type] || j.type}</span>
+            <span className={`badge ${j.status}`}>{JOB_STATUS[j.status] || j.status}</span>
+            <span className="muted tiny">{new Date(j.created_at).toLocaleString()}</span>
+          </button>
+        ))}
+      </div>
     </section>
   )
 }
@@ -331,6 +502,7 @@ function ProjectDetail({ token, projectId, onBack, onRefreshMe, onReview }) {
   const [project, setProject] = useState(null)
   const [job, setJob] = useState(null)
   const [latestDraft, setLatestDraft] = useState(null)
+  const [recentJobs, setRecentJobs] = useState([])
   const [error, setError] = useState('')
   const [busyKind, setBusyKind] = useState('')
   const [pkg, setPkg] = useState('')
@@ -355,6 +527,12 @@ function ProjectDetail({ token, projectId, onBack, onRefreshMe, onReview }) {
         setLatestDraft(await api(`/api/projects/${projectId}/draft`, { token }))
       } catch {
         setLatestDraft(null)
+      }
+      try {
+        const jd = await api(`/api/projects/${projectId}/jobs`, { token })
+        setRecentJobs(jd.jobs || [])
+      } catch {
+        setRecentJobs([])
       }
       setError('')
     } catch (e) {
@@ -418,7 +596,15 @@ function ProjectDetail({ token, projectId, onBack, onRefreshMe, onReview }) {
   async function start(kind) {
     setError('')
     try {
-      const endpoint = kind === 'parse' ? 'parse' : 'generate-technical'
+      const endpoints = {
+        parse: 'parse',
+        generate_technical: 'generate-technical',
+        asset_audit: 'asset-audit',
+        fill_business: 'fill-business',
+        check_bid: 'check',
+      }
+      const endpoint = endpoints[kind]
+      if (!endpoint) return
       const data = await api(`/api/projects/${projectId}/${endpoint}`, { method: 'POST', token })
       setJob({ id: data.job_id, type: kind, status: 'queued', progress: 0, message: '排队中' })
     } catch (e) {
@@ -426,7 +612,7 @@ function ProjectDetail({ token, projectId, onBack, onRefreshMe, onReview }) {
     }
   }
 
-  async function download(jobId) {
+  async function download(jobId, filename) {
     try {
       const res = await fetch(`/api/jobs/${jobId}/download`, { headers: { Authorization: `Bearer ${token}` } })
       if (!res.ok) throw new Error(`下载失败：HTTP ${res.status}`)
@@ -434,11 +620,19 @@ function ProjectDetail({ token, projectId, onBack, onRefreshMe, onReview }) {
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = '技术文件（自动生成）.docx'
+      a.download = filename || '下载文件'
       document.body.appendChild(a)
       a.click()
       a.remove()
       URL.revokeObjectURL(url)
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+
+  async function selectJob(id) {
+    try {
+      setJob(await api(`/api/jobs/${id}`, { token }))
     } catch (e) {
       setError(e.message)
     }
@@ -497,14 +691,20 @@ function ProjectDetail({ token, projectId, onBack, onRefreshMe, onReview }) {
             <button className="ghost" onClick={savePackage} disabled={savingPkg}>{savingPkg ? '保存中…' : '保存'}</button>
           </div>
           <div className="actions">
-            <button className="ghost" onClick={() => start('parse')}>解析采购文件 + 技术规范书</button>
+            <button className="ghost" onClick={() => start('asset_audit')}>资产库审计</button>
+            <button className="ghost" onClick={() => start('parse')}>解析采购文件</button>
+            <button className="ghost" onClick={() => start('fill_business')}>生成商务标</button>
+            <button className="ghost" onClick={() => start('check_bid')}>标书检查</button>
             <button className="primary" onClick={() => start('generate_technical')}>生成技术应答（大模型）</button>
           </div>
-          <p className="hint">生成前需上传采购文件、技术规范书、资产库 DB，并填写分标/包。模型在“模型配置”页设置。</p>
+          <p className="hint">资产库审计需上传 assets.db；生成商务标需采购文件 + 资产库（可选资产图片 ZIP）；标书检查需上传商务/技术投标文件；技术标生成需采购文件 + 技术规范书 + 资产库。模型在“模型配置”页设置。</p>
         </section>
-        <section className="card">
-          <JobPanel job={job} token={token} onDownload={download} onReview={onReview} error="" />
-        </section>
+        <div className="stack">
+          <section className="card">
+            <JobPanel job={job} token={token} onDownload={download} onReview={onReview} error="" />
+          </section>
+          <JobHistory jobs={recentJobs} currentId={job?.id} onSelect={selectJob} />
+        </div>
       </div>
     </main>
   )
