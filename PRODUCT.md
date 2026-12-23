@@ -1,4 +1,4 @@
-# BidAgent 产品化方案（桌面版 exe v0.6 + 私有化平台版 0.3）
+# BidAgent 产品化方案（桌面版 exe v0.7 + 私有化平台版 0.3）
 
 > 平台版已开始实现，见 [platform/README.md](platform/README.md)：FastAPI + React、邀请制/配额、平台/用户模型 Key、大模型按技术规范生成技术应答。本文档保留桌面版产品化方案。
 
@@ -10,6 +10,8 @@ Windows 桌面程序，双击运行，提供：
 2. **项目页**：选择招标公告、采购文件、技术规范书（可选）、商务/技术投标文件、资产库、资产目录（图片）；显示当前包信息。
 3. **对话页**：自然语言说“帮我做包2的商务文件”“帮我做技术文件”“检查一下技术标”，agent 调用本地工具并返回文件/结论。
 4. **输出**：商务文件初稿、技术文件初稿、检查报告、响应清单、填充报告；全部落本地目录。
+5. **资产图片识别**：本地 RapidOCR + 可选大模型视觉分类，按内容判断证照/报告/业绩图片应放入的章节。
+6. **标书预览编辑器**：读取 Word 目录形成树形导航；选中文字可 AI 扩写/缩写/改写/优化/文字成表，文字生图，插入图片/表格/图表；导出 Word 时保留原格式。
 
 原则：工具负责确定性计算和 Word 生成，LLM 负责理解意图、组织信息、解释结果；不把关键表单和校验交给模型自由发挥。
 
@@ -22,9 +24,9 @@ Windows 桌面程序，双击运行，提供：
   - 可覆盖 DeepSeek、通义千问兼容模式、OpenAI、内部网关等；
   - 使用 tool calling；不支持 tools 的模型自动退回本地意图路由/按钮操作。
 - 本地文件：JSON 配置、SQLite 资产库、docx/xlsx 输出。
-- 网络：只有用户主动对话时调用所配置的 LLM；默认只发送路径/结构化摘要、工具结果和用户问题，不发送原始标书全文。
+- 网络：只有用户主动对话/使用 AI 编辑/开启图片视觉识别时调用所配置的 LLM；默认只发送路径/结构化摘要、工具结果和用户问题；编辑时发送选中的文字和要求；视觉识别时发送图片；不发送原始标书全文。
 
-实现模块：`run_gui.py`、`bidagent/gui.py`、`agent.py`、`llm.py`、`service.py`、`appconfig.py`、`bizfill.py`、`techfill.py`、`asset_search.py`。
+实现模块：`run_gui.py`、`bidagent/gui.py`、`agent.py`、`llm.py`、`service.py`、`appconfig.py`、`bizfill.py`、`techfill.py`、`asset_search.py`、`docedit.py`、`editor_ai.py`、`chartgen.py`。
 
 ## 3. Agent 工具边界
 

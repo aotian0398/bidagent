@@ -81,21 +81,25 @@ def check_project(requirements: str, biz: Optional[str], tech: Optional[str],
 
 def fill_business_project(requirements: str, assets_db: str, out_dir: str,
                           date_str: Optional[str] = None,
-                          asset_root: Optional[str] = None) -> dict[str, Any]:
+                          asset_root: Optional[str] = None,
+                          vision_config: Optional[Any] = None) -> dict[str, Any]:
     with open(requirements, "r", encoding="utf-8") as f:
         req = json.load(f)
-    return fill_business(req, assets_db, out_dir, date_str=date_str, asset_root=asset_root)
+    return fill_business(req, assets_db, out_dir, date_str=date_str, asset_root=asset_root,
+                         vision_config=vision_config)
 
 
 def fill_technical_project(requirements: str, assets_db: str, out_dir: str,
                            date_str: Optional[str] = None,
                            asset_root: Optional[str] = None,
-                           llm_content: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+                           llm_content: Optional[dict[str, Any]] = None,
+                           vision_config: Optional[Any] = None) -> dict[str, Any]:
     from .techfill import fill_technical
     with open(requirements, "r", encoding="utf-8") as f:
         req = json.load(f)
     return fill_technical(req, assets_db, out_dir, date_str=date_str,
-                          asset_root=asset_root, llm_content=llm_content)
+                          asset_root=asset_root, llm_content=llm_content,
+                          vision_config=vision_config)
 
 
 def asset_audit(db_path: str) -> dict[str, Any]:

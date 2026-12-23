@@ -40,6 +40,8 @@ $pyArgs = @(
     '--icon', 'assets\bidagent.ico',
     '--add-data', 'rules;rules',
     '--add-data', 'assets\资产库模板.xlsx;assets',
+    '--collect-all', 'rapidocr_onnxruntime',
+    '--collect-all', 'onnxruntime',
     '--paths', '.',
     '--exclude-module', 'tk_native_win',
     'run_gui.py'

@@ -188,6 +188,10 @@ def _render_report(r: dict[str, Any]) -> str:
     lines.append(f"- 证书记录：{f.get('certs', 0)} 条")
     lines.append(f"- 证照：{f.get('licenses', 0)} 条")
     lines.append("")
+    ia = r.get("image_analysis") or {}
+    if ia:
+        lines.append(f"- 图片识别统计：共 {ia.get('images', 0)} 张，OCR {ia.get('ocr_used', 0)} 张，大模型视觉 {ia.get('vision_used', 0)} 张，仅文件名 {ia.get('filename_only', 0)} 张")
+        lines.append("")
     lines.append("## 自动插入的图片/扫描件")
     if r.get("inserted_images"):
         for i, x in enumerate(r["inserted_images"], 1):
@@ -262,7 +266,8 @@ def _render_report(r: dict[str, Any]) -> str:
 def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
                    date_str: Optional[str] = None,
                    asset_root: Optional[str] = None,
-                   llm_content: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+                   llm_content: Optional[dict[str, Any]] = None,
+                   vision_config: Any = None) -> dict[str, Any]:
     os.makedirs(out_dir, exist_ok=True)
     date_str = date_str or _dt.date.today().strftime("%Y年%m月%d日")
     entity = store.fetch_entity(db_path)
@@ -276,7 +281,7 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
     for e in experiences:
         exp_by_person.setdefault(str(e.get("person_name", "")), []).append(e)
 
-    finder = AssetFinder(asset_root or None)
+    finder = AssetFinder(asset_root or None, vision_config=vision_config)
     used_images: set = set()
     project = req.get("project", {})
     pkg = req.get("package", {})
@@ -538,6 +543,7 @@ def fill_technical(req: dict[str, Any], db_path: str, out_dir: str,
     if not certs:
         result["warnings"].append("资产库缺少人员证书记录。")
 
+    result["image_analysis"] = finder.stats()
     docx_path = os.path.join(out_dir, "技术文件（自动生成）.docx")
     doc.save(docx_path)
     result["output_docx"] = os.path.abspath(docx_path)

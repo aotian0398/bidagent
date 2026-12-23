@@ -19,6 +19,7 @@ DEFAULT_LLM = {
     "temperature": 0.2,
     "max_tokens": 4096,
     "use_tools": True,
+    "image_model": "",
 }
 
 DEFAULT_PROJECT = {
@@ -134,6 +135,7 @@ def save_llm_config(cfg: dict[str, Any]) -> None:
         "temperature": float(cfg.get("temperature", 0.2)),
         "max_tokens": int(cfg.get("max_tokens", 4096)),
         "use_tools": bool(cfg.get("use_tools", True)),
+        "image_model": str(cfg.get("image_model", "")).strip(),
         "api_key": protect_text(str(cfg.get("api_key", ""))),
     }
     p = llm_config_path()

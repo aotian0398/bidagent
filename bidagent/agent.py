@@ -293,12 +293,14 @@ class BidAgent:
         self.progress("正在生成商务文件初稿…")
         r = service.fill_business_project(self.ctx.requirements_path, self.ctx.asset_db,
                                           self.ctx.business_dir, date_str=date,
-                                          asset_root=self.ctx.asset_root or None)
+                                          asset_root=self.ctx.asset_root or None,
+                                          vision_config=self.llm)
         return {
             "ok": True,
             "输出Word": r["output_docx"],
             "填充报告": r["report_md"],
             "已填充": r["filled"],
+            "图片识别": r.get("image_analysis") or {},
             "自动插入图片": r.get("inserted_images", []),
             "待补充": r["placeholders"],
             "待确认": r["confirmations"],
@@ -315,13 +317,15 @@ class BidAgent:
         self.progress("正在生成技术文件初稿…")
         r = service.fill_technical_project(self.ctx.requirements_path, self.ctx.asset_db,
                                            self.ctx.technical_dir, date_str=date,
-                                           asset_root=self.ctx.asset_root or None)
+                                           asset_root=self.ctx.asset_root or None,
+                                           vision_config=self.llm)
         return {
             "ok": True,
             "输出Word": r["output_docx"],
             "填充报告": r["report_md"],
             "已填充": r["filled"],
             "technical_spec": r.get("technical_spec") or {},
+            "图片识别": r.get("image_analysis") or {},
             "自动插入图片": r.get("inserted_images", []),
             "待补充": r["placeholders"],
             "待确认": r["confirmations"],

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import io
 import os
 
 # 使用 tkwebui 的纯 Python 主题，避免额外一套原生 Tcl/Tk 运行时给打包带来兼容问题。
@@ -22,8 +23,10 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from tkinter import simpledialog
+
 from . import __version__ as core_version
-from . import service
+from . import chartgen, docedit, editor_ai, service
 from .agent import BidAgent, ProjectContext, context_summary
 from .appconfig import (
     load_llm_config,
@@ -119,6 +122,55 @@ class PackageDialog(tk.Toplevel):
         self.destroy()
 
 
+class TextDialog(tk.Toplevel):
+    """多行文本输入弹窗（插入表格/图表数据等）。"""
+
+    def __init__(self, parent, title: str, prompt: str, initial: str = "", height: int = 10):
+        super().__init__(parent)
+        self.result: Optional[str] = None
+        self.title(title)
+        self.geometry("720x420")
+        self.minsize(520, 300)
+        self.transient(parent)
+        try:
+            self.grab_set()
+        except Exception:
+            pass
+        wrap = ttk.Frame(self, padding=(16, 14, 16, 12))
+        wrap.pack(fill="both", expand=True)
+        ttk.Label(wrap, text=prompt, style="Muted.TLabel", wraplength=660, justify="left").pack(anchor="w")
+        body = ttk.Frame(wrap)
+        body.pack(fill="both", expand=True, pady=(8, 10))
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+        self.text = tk.Text(body, height=height, wrap="none", font=("Consolas", 10),
+                            bg="#FFFFFF", fg=TEXT, relief="flat", highlightthickness=1,
+                            highlightbackground=BORDER, padx=8, pady=6)
+        self.text.grid(row=0, column=0, sticky="nsew")
+        ysb = ttk.Scrollbar(body, orient="vertical", command=self.text.yview)
+        ysb.grid(row=0, column=1, sticky="ns")
+        xsb = ttk.Scrollbar(body, orient="horizontal", command=self.text.xview)
+        xsb.grid(row=1, column=0, sticky="ew")
+        self.text.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
+        if initial:
+            self.text.insert("1.0", initial)
+        btns = ttk.Frame(wrap)
+        btns.pack(fill="x")
+        ttk.Button(btns, text="取消", command=self.destroy).pack(side="right")
+        ttk.Button(btns, text="确定", style="Primary.TButton", command=self._ok).pack(side="right", padx=8)
+        self.text.focus_set()
+
+    def _ok(self):
+        self.result = self.text.get("1.0", "end-1c")
+        self.destroy()
+
+    @classmethod
+    def ask(cls, parent, title: str, prompt: str, initial: str = "", height: int = 10) -> Optional[str]:
+        dlg = cls(parent, title, prompt, initial, height)
+        parent.wait_window(dlg)
+        return dlg.result
+
+
 class BidAgentApp:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -142,6 +194,12 @@ class BidAgentApp:
         self.p_vars: dict[str, tk.StringVar] = {}
         self.llm_vars: dict[str, tk.Variable] = {}
         self.action_buttons: list[ttk.Widget] = []
+        self._editor_model: Optional[docedit.EditorModel] = None
+        self._editor_blocks: dict[int, docedit.EditorBlock] = {}
+        self._editor_marks: dict[int, str] = {}
+        self._editor_photos: list[Any] = []
+        self._editor_next_id = 1
+        self.editor_path_var = tk.StringVar(value="")
 
         self._build_header()
         self._build_notebook()
@@ -185,14 +243,17 @@ class BidAgentApp:
         self.nb = ttk.Notebook(self.root)
         self.nb.pack(fill="both", expand=True, padx=(12, 12), pady=(0, 4))
         self.tab_project = ttk.Frame(self.nb, padding=(16, 12))
+        self.tab_editor = ttk.Frame(self.nb, padding=(16, 12))
         self.tab_chat = ttk.Frame(self.nb, padding=(16, 12))
         self.tab_config = ttk.Frame(self.nb, padding=(16, 12))
         self.tab_help = ttk.Frame(self.nb, padding=(16, 12))
         self.nb.add(self.tab_project, text="项目")
+        self.nb.add(self.tab_editor, text="标书预览")
         self.nb.add(self.tab_chat, text="对话")
         self.nb.add(self.tab_config, text="大模型配置")
         self.nb.add(self.tab_help, text="帮助")
         self._build_project_tab()
+        self._build_editor_tab()
         self._build_chat_tab()
         self._build_config_tab()
         self._build_help_tab()
@@ -256,6 +317,7 @@ class BidAgentApp:
             ("生成技术文件", self._action_fill_technical, None),
             ("审计资产库", self._action_audit, None),
             ("导入资产 Excel", self._action_import_assets, None),
+            ("打开标书编辑器", self._action_open_editor, None),
             ("打开输出目录", self._action_open_output, None),
         ]
         for i, (text, cmd, style) in enumerate(specs):
@@ -275,6 +337,614 @@ class BidAgentApp:
         sb = ttk.Scrollbar(log_frame, orient="vertical", command=self.log_text.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self.log_text.configure(yscrollcommand=sb.set, state="disabled")
+
+    # ------------------------------------------------------------------
+    # 标书预览/编辑页
+    # ------------------------------------------------------------------
+    def _build_editor_tab(self):
+        t = self.tab_editor
+        t.columnconfigure(0, weight=1)
+        t.rowconfigure(2, weight=1)
+
+        top = ttk.Frame(t)
+        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        top.columnconfigure(1, weight=1)
+        ttk.Label(top, text="标书文件").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        ttk.Entry(top, textvariable=self.editor_path_var).grid(row=0, column=1, sticky="ew")
+        b = ttk.Button(top, text="选择…", command=self._editor_browse)
+        b.grid(row=0, column=2, padx=(8, 0))
+        self.action_buttons.append(b)
+        b = ttk.Button(top, text="读取/刷新", command=self._editor_load)
+        b.grid(row=0, column=3, padx=(6, 0))
+        self.action_buttons.append(b)
+        b = ttk.Button(top, text="导出 Word", style="Primary.TButton", command=self._editor_export)
+        b.grid(row=0, column=4, padx=(6, 0))
+        self.action_buttons.append(b)
+
+        bar = ttk.Frame(t)
+        bar.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        for text, cmd in (
+            ("插入图片", self._editor_insert_image_file),
+            ("插入图表", self._editor_insert_chart),
+            ("插入表格", self._editor_insert_table),
+            ("刷新目录", self._editor_refresh_toc),
+        ):
+            bb = ttk.Button(bar, text=text, command=cmd)
+            bb.pack(side="left", padx=(0, 6))
+            self.action_buttons.append(bb)
+        ttk.Label(bar, text="左侧目录可点击导航；右侧文字可直接修改。",
+                  style="Muted.TLabel").pack(side="left", padx=(8, 0))
+
+        paned = ttk.PanedWindow(t, orient="horizontal")
+        paned.grid(row=2, column=0, sticky="nsew")
+        left = ttk.Frame(paned, padding=(0, 0, 8, 0))
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(1, weight=1)
+        ttk.Label(left, text="标书目录", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
+        tree_wrap = ttk.Frame(left)
+        tree_wrap.grid(row=1, column=0, sticky="nsew")
+        tree_wrap.columnconfigure(0, weight=1)
+        tree_wrap.rowconfigure(0, weight=1)
+        self.editor_tree = ttk.Treeview(tree_wrap, show="tree", selectmode="browse")
+        self.editor_tree.grid(row=0, column=0, sticky="nsew")
+        tsb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.editor_tree.yview)
+        tsb.grid(row=0, column=1, sticky="ns")
+        self.editor_tree.configure(yscrollcommand=tsb.set)
+        self.editor_tree.column("#0", width=240, stretch=True)
+        self.editor_tree.bind("<<TreeviewSelect>>", self._on_editor_tree_select)
+        paned.add(left, weight=1)
+
+        right = ttk.Frame(paned)
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(0, weight=1)
+        self.editor_text = tk.Text(right, wrap="word", undo=True, font=(self.ui_font, 10),
+                                   bg="#FFFFFF", fg=TEXT, relief="flat", highlightthickness=1,
+                                   highlightbackground=BORDER, padx=14, pady=12, insertbackground=TEXT)
+        self.editor_text.grid(row=0, column=0, sticky="nsew")
+        esb = ttk.Scrollbar(right, orient="vertical", command=self.editor_text.yview)
+        esb.grid(row=0, column=1, sticky="ns")
+        self.editor_text.configure(yscrollcommand=esb.set)
+        for lvl, size in ((1, 16), (2, 14), (3, 12), (4, 11), (5, 11), (6, 11)):
+            self.editor_text.tag_configure(f"eh{lvl}", font=(self.ui_font, size, "bold"),
+                                           foreground=ACCENT, spacing1=8, spacing3=3)
+            self.editor_text.tag_raise(f"eh{lvl}")
+        self.editor_text.tag_configure("epara", font=(self.ui_font, 10))
+        self.editor_text.tag_configure("etable", font=(self.ui_font, 9), background="#F7F9FC")
+        paned.add(right, weight=4)
+
+        ai = ttk.LabelFrame(t, text="AI 修改（先选中文字；输入要求后点操作）", padding=(10, 8))
+        ai.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        ai.columnconfigure(0, weight=1)
+        self.editor_ai_instruction_var = tk.StringVar(value="")
+        ttk.Entry(ai, textvariable=self.editor_ai_instruction_var).grid(row=0, column=0, columnspan=7, sticky="ew", pady=(0, 6))
+        for i, (label, mode) in enumerate((
+            ("扩写", "expand"), ("缩写", "shorten"), ("改写", "rewrite"), ("优化", "optimize"),
+            ("文字生图", "text_to_image"), ("文字成表", "text_to_table"),
+        )):
+            bb = ttk.Button(ai, text=label, command=lambda m=mode: self._editor_ai_action(m))
+            bb.grid(row=1, column=i, padx=(0, 6), sticky="w")
+            self.action_buttons.append(bb)
+        self.editor_status_var = tk.StringVar(value="选择商务/技术文件生成结果或任意 Word 文件后点击“读取/刷新”。")
+        ttk.Label(t, textvariable=self.editor_status_var, style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=(6, 0))
+
+    def _set_editor_path(self, path: Optional[str]):
+        if hasattr(self, "editor_path_var") and path:
+            self.editor_path_var.set(path)
+
+    def _editor_browse(self):
+        p = filedialog.askopenfilename(parent=self.root, title="选择要预览/编辑的 Word",
+                                       filetypes=[("Word 文档", "*.docx"), ("所有文件", "*.*")])
+        if p:
+            self.editor_path_var.set(p)
+
+    def _editor_load(self):
+        path = self.editor_path_var.get().strip()
+        if not path or not os.path.isfile(path):
+            messagebox.showinfo("缺少文件", "请选择已存在的 .docx 文件。", parent=self.root)
+            return
+        self._editor_load_path(path)
+
+    def _editor_load_path(self, path: str):
+        self._run_async("正在读取标书并提取目录/图片…",
+                        lambda: docedit.load_document(path), on_done=self._render_editor)
+
+    def _editor_make_photo(self, img: docedit.ImageData):
+        try:
+            from PIL import Image as PILImage, ImageTk
+            im = PILImage.open(io.BytesIO(img.data)).convert("RGB")
+            im.thumbnail((620, 760))
+            photo = ImageTk.PhotoImage(im)
+            self._editor_photos.append(photo)
+            return photo
+        except Exception:
+            return None
+
+    def _editor_insert_images(self, block: docedit.EditorBlock, tag: str):
+        text = self.editor_text
+        for i, img in enumerate(block.images):
+            photo = self._editor_make_photo(img)
+            if photo is None:
+                continue
+            start = text.index("end-1c")
+            text.image_create("end-1c", image=photo, padx=4, pady=4)
+            end = text.index(f"{start}+1c")
+            text.tag_add(tag, start, end)
+            text.tag_add(f"img{block.id}_{i}", start, end)
+
+    def _render_editor(self, model: docedit.EditorModel):
+        self._editor_model = model
+        self._editor_blocks = {b.id: b for b in model.blocks}
+        self._editor_next_id = max((b.id for b in model.blocks), default=0) + 1
+        self._editor_marks = {}
+        self._editor_photos = []
+        text = self.editor_text
+        text.delete("1.0", "end")
+        self.editor_tree.delete(*self.editor_tree.get_children())
+        for block in model.blocks:
+            tag = f"blk{block.id}"
+            style_tag = self._editor_style_tag(block)
+            mark = f"blkmark{block.id}"
+            text.mark_set(mark, text.index("end-1c"))
+            text.mark_gravity(mark, "left")
+            self._editor_marks[block.id] = mark
+            if block.kind == "table":
+                content = "\n".join("\t".join(r) for r in block.rows) + "\n" if block.rows else "\n"
+                text.insert("end-1c", content, tag, "etable")
+            else:
+                if block.text:
+                    text.insert("end-1c", block.text, tag, style_tag)
+                self._editor_insert_images(block, tag)
+                text.insert("end-1c", "\n", tag)
+        text.edit_reset()
+        text.mark_set("insert", "1.0")
+        text.see("1.0")
+        self._editor_build_tree()
+        self.editor_status_var.set(f"已读取：{len(model.blocks)} 个内容块，{sum(1 for b in model.blocks if b.kind == 'heading')} 个目录项。")
+
+    def _editor_style_tag(self, block: docedit.EditorBlock) -> str:
+        if block.kind == "heading":
+            return f"eh{min(6, max(1, block.level))}"
+        if block.kind == "table" or block.orig_kind == "table":
+            return "etable"
+        return "epara"
+
+    @staticmethod
+    def _idx_key(idx: str) -> tuple[int, int]:
+        try:
+            a, b = str(idx).split(".")
+            return int(a), int(b)
+        except Exception:
+            return 0, 0
+
+    def _editor_ordered_blocks(self) -> list[tuple[int, str, str]]:
+        out = []
+        marks = set(self.editor_text.mark_names())
+        for bid, block in self._editor_blocks.items():
+            ranges = self.editor_text.tag_ranges(f"blk{bid}")
+            if ranges:
+                start, end = str(ranges[0]), str(ranges[1])
+            else:
+                mark = self._editor_marks.get(bid)
+                if mark and mark in marks:
+                    start = end = self.editor_text.index(mark)
+                elif block.orig_index is not None:
+                    continue
+                else:
+                    continue
+            out.append((bid, start, end))
+        out.sort(key=lambda x: self._idx_key(x[1]))
+        return out
+
+    def _editor_block_current_text(self, block_id: int) -> str:
+        ranges = self.editor_text.tag_ranges(f"blk{block_id}")
+        if not ranges:
+            return ""
+        s = self.editor_text.get(str(ranges[0]), str(ranges[1]))
+        if s.endswith("\n"):
+            s = s[:-1]
+        return s
+
+    def _editor_build_tree(self):
+        self.editor_tree.delete(*self.editor_tree.get_children())
+        stack: list[tuple[int, str]] = []
+        for bid, _start, _end in self._editor_ordered_blocks():
+            block = self._editor_blocks.get(bid)
+            if not block or block.kind != "heading":
+                continue
+            level = max(1, int(block.level or 1))
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            parent = stack[-1][1] if stack else ""
+            iid = f"h{bid}"
+            title = self._editor_block_current_text(bid).replace("\n", " ").strip() or "（空标题）"
+            self.editor_tree.insert(parent, "end", iid=iid, text=title[:120], open=True)
+            stack.append((level, iid))
+
+    def _editor_refresh_toc(self):
+        if not self._editor_model:
+            return
+        self._editor_build_tree()
+        self.editor_status_var.set("目录已按当前标题刷新。")
+
+    def _on_editor_tree_select(self, _event=None):
+        sel = self.editor_tree.selection()
+        if not sel:
+            return
+        try:
+            bid = int(str(sel[0])[1:])
+        except Exception:
+            return
+        mark = self._editor_marks.get(bid)
+        if not mark:
+            return
+        self.editor_text.tag_remove("sel", "1.0", "end")
+        self.editor_text.mark_set("insert", mark)
+        self.editor_text.see(mark)
+        self.editor_text.focus_set()
+
+    def _editor_block_at(self, index: str) -> Optional[int]:
+        for tag in self.editor_text.tag_names(index):
+            if tag.startswith("blk"):
+                try:
+                    bid = int(tag[3:])
+                except ValueError:
+                    continue
+                if bid in self._editor_blocks:
+                    return bid
+        return None
+
+    def _editor_current_block(self) -> Optional[int]:
+        bid = self._editor_block_at(self.editor_text.index("insert"))
+        if bid is not None:
+            return bid
+        ordered = self._editor_ordered_blocks()
+        return ordered[-1][0] if ordered else None
+
+    def _editor_selection_info(self) -> Optional[dict[str, Any]]:
+        ranges = self.editor_text.tag_ranges("sel")
+        if not ranges:
+            return None
+        start, end = str(ranges[0]), str(ranges[1])
+        if self.editor_text.compare(start, ">=", end):
+            return None
+        b1 = self._editor_block_at(start)
+        b2 = self._editor_block_at(self.editor_text.index(f"{end}-1c"))
+        if b1 is None or b1 != b2:
+            raise ValueError("请只选择同一段正文内的文字；不要跨段落、标题或表格选择。")
+        return {"start": start, "end": end, "block_id": b1,
+                "text": self.editor_text.get(start, end)}
+
+    def _editor_replace_selection(self, info: dict[str, Any], new_text: str):
+        block = self._editor_blocks.get(info["block_id"])
+        if not block:
+            return
+        start, end = info["start"], info["end"]
+        self.editor_text.delete(start, end)
+        self.editor_text.insert(start, new_text)
+        new_end = self.editor_text.index(f"{start}+{len(new_text)}c")
+        tag = f"blk{block.id}"
+        self.editor_text.tag_add(tag, start, new_end)
+        self.editor_text.tag_add(self._editor_style_tag(block), start, new_end)
+        self.editor_text.tag_remove("sel", "1.0", "end")
+        self.editor_text.tag_add("sel", start, new_end)
+        if block.kind == "heading":
+            iid = f"h{block.id}"
+            if self.editor_tree.exists(iid):
+                self.editor_tree.item(iid, text=self.editor_text.get(start, new_end).replace("\n", " ")[:120])
+
+    def _editor_insert_block_after(self, after_id: Optional[int], kind: str, *,
+                                   text: str = "", rows: list[list[str]] | None = None,
+                                   images: list[docedit.ImageData] | None = None, level: int = 0) -> Optional[int]:
+        if not self._editor_blocks:
+            messagebox.showinfo("提示", "请先读取一份 Word 标书。", parent=self.root)
+            return None
+        if after_id is None:
+            after_id = self._editor_current_block()
+        if after_id is None:
+            return None
+        ranges = self.editor_text.tag_ranges(f"blk{after_id}")
+        insert_at = str(ranges[1]) if ranges else self.editor_text.index("end-1c")
+        new_id = self._editor_next_id
+        self._editor_next_id += 1
+        tag = f"blk{new_id}"
+        block = docedit.EditorBlock(id=new_id, kind=kind, level=level, text=text,
+                                    rows=rows or [], images=images or [])
+        self._editor_blocks[new_id] = block
+        w = self.editor_text
+        start = w.index(insert_at)
+        cur = start
+        if kind == "table":
+            content = ("\n".join("\t".join(str(c) for c in r) for r in (rows or [])) + "\n") if rows else "\n"
+            w.insert(cur, content, tag, "etable")
+            cur = w.index(f"{start}+{len(content)}c")
+        elif kind == "image":
+            for i, img in enumerate(images or []):
+                photo = self._editor_make_photo(img)
+                if photo is None:
+                    continue
+                w.image_create(cur, image=photo, padx=4, pady=4)
+                nxt = w.index(f"{cur}+1c")
+                w.tag_add(tag, cur, nxt)
+                w.tag_add(f"img{new_id}_{i}", cur, nxt)
+                cur = nxt
+            w.insert(cur, "\n", tag)
+            cur = w.index(f"{cur}+1c")
+        else:
+            style_tag = self._editor_style_tag(block)
+            if text:
+                w.insert(cur, text, tag, style_tag)
+                cur = w.index(f"{cur}+{len(text)}c")
+            w.insert(cur, "\n", tag)
+            cur = w.index(f"{cur}+1c")
+        w.tag_add(tag, start, cur)
+        mark = f"blkmark{new_id}"
+        w.mark_set(mark, start)
+        w.mark_gravity(mark, "left")
+        self._editor_marks[new_id] = mark
+        w.mark_set("insert", cur)
+        if kind == "heading":
+            self._editor_build_tree()
+        return new_id
+
+    def _editor_image_data(self, data: bytes, ext: str = ".png") -> docedit.ImageData:
+        if not data:
+            raise ValueError("图片为空")
+        try:
+            from PIL import Image as PILImage
+            with PILImage.open(io.BytesIO(data)) as im:
+                w, h = im.size
+                if w <= 0 or h <= 0:
+                    raise ValueError("图片尺寸无效")
+                width_cm = min(14.0, w / 96.0 * 2.54)
+                height_cm = width_cm * h / w
+                if height_cm > 19.0:
+                    height_cm = 19.0
+                    width_cm = height_cm * w / h
+        except Exception as e:
+            raise ValueError(f"图片无法读取：{e}")
+        return docedit.ImageData(data, ext, width_cm, height_cm, w, h)
+
+    def _editor_insert_image_bytes(self, data: bytes, ext: str = ".png", after_id: Optional[int] = None,
+                                   status: str = "") -> None:
+        try:
+            img = self._editor_image_data(data, ext)
+        except Exception as e:
+            messagebox.showerror("图片无效", str(e), parent=self.root)
+            return
+        new_id = self._editor_insert_block_after(after_id, "image", images=[img])
+        if new_id is not None and status:
+            self.editor_status_var.set(status)
+
+    def _editor_insert_image_file(self):
+        p = filedialog.askopenfilename(parent=self.root, title="选择要插入的图片",
+                                       filetypes=[("图片", "*.png *.jpg *.jpeg *.bmp *.gif"), ("所有文件", "*.*")])
+        if not p:
+            return
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+            self._editor_insert_image_bytes(data, os.path.splitext(p)[1].lower(),
+                                            status=f"已插入图片：{os.path.basename(p)}")
+        except Exception as e:
+            messagebox.showerror("插入失败", str(e), parent=self.root)
+
+    def _editor_parse_table_text(self, raw: str) -> list[list[str]]:
+        rows = []
+        for ln in (raw or "").splitlines():
+            if not ln.strip():
+                continue
+            if "\t" in ln:
+                cells = ln.split("\t")
+            elif "|" in ln:
+                cells = ln.strip().strip("|").split("|")
+            else:
+                cells = ln.split(",")
+            rows.append([c.strip() for c in cells])
+        return rows
+
+    def _editor_insert_table(self):
+        raw = TextDialog.ask(self.root, "插入表格",
+                             "每行一行，列用 Tab 或 | 分隔；第一行作为表头。例如：\n"
+                             "序号\t采购要求\t响应情况\n1\t...\t...",
+                             "列1\t列2\n内容1\t内容2", height=9)
+        if raw is None:
+            return
+        rows = self._editor_parse_table_text(raw)
+        if not rows:
+            messagebox.showinfo("提示", "没有可插入的表格内容。", parent=self.root)
+            return
+        if self._editor_insert_block_after(None, "table", rows=rows) is not None:
+            self.editor_status_var.set(f"已插入表格（{len(rows)} 行）。")
+
+    def _editor_insert_chart(self):
+        if not self._editor_model:
+            messagebox.showinfo("提示", "请先读取一份 Word 标书。", parent=self.root)
+            return
+        chart_type = simpledialog.askstring("插入图表", "图表类型：柱状图 / 折线图 / 饼图",
+                                            initialvalue="柱状图", parent=self.root)
+        if not chart_type:
+            return
+        title = simpledialog.askstring("插入图表", "图表标题（可留空）", initialvalue="", parent=self.root)
+        if title is None:
+            return
+        raw = TextDialog.ask(self.root, "插入图表",
+                             "每行一个数据项：标签,数值（也支持 Tab 分隔）。例如：\n项目一,10\n项目二,20",
+                             "项目一,10\n项目二,20", height=8)
+        if raw is None:
+            return
+        try:
+            labels, vals = chartgen.parse_series(raw)
+            png = chartgen.chart_image(chart_type, labels, vals, title or "")
+            self._editor_insert_image_bytes(png, ".png", status="已插入本地生成的图表。")
+        except Exception as e:
+            messagebox.showerror("图表生成失败", str(e), parent=self.root)
+
+    def _editor_ai_client(self) -> Optional[OpenAICompatibleClient]:
+        cfg = self.llm_cfg
+        if not str(cfg.get("base_url", "")).strip() or not str(cfg.get("model", "")).strip():
+            return None
+        llm = LLMConfig(
+            base_url=str(cfg.get("base_url", "")).strip(),
+            api_key=str(cfg.get("api_key", "")),
+            model=str(cfg.get("model", "")).strip(),
+            image_model=str(cfg.get("image_model", "")).strip(),
+            temperature=float(cfg.get("temperature", 0.2)),
+            max_tokens=int(cfg.get("max_tokens", 4096)),
+            use_tools=False,
+        )
+        return OpenAICompatibleClient(llm)
+
+    def _editor_ai_action(self, mode: str):
+        if not self._editor_model:
+            messagebox.showinfo("提示", "请先在“标书预览”页读取一份 Word 标书。", parent=self.root)
+            return
+        requirement = self.editor_ai_instruction_var.get().strip()
+        try:
+            sel = self._editor_selection_info()
+        except ValueError as e:
+            messagebox.showinfo("选择有误", str(e), parent=self.root)
+            return
+        if mode == "text_to_image":
+            block_id = sel["block_id"] if sel else self._editor_current_block()
+            if block_id is None:
+                messagebox.showinfo("提示", "请先读取标书，并把光标放到要插入图片的位置。", parent=self.root)
+                return
+            source = sel["text"] if sel else ""
+            if not source and not requirement:
+                messagebox.showinfo("提示", "请先选中文字，或在下方输入生图要求。", parent=self.root)
+                return
+            prompt = editor_ai.build_image_prompt(source, requirement)
+            cfg = dict(self.llm_cfg)
+
+            def work():
+                try:
+                    data = editor_ai.generate_image_bytes(cfg, prompt)
+                    from PIL import Image as PILImage
+                    with PILImage.open(io.BytesIO(data)) as im:
+                        im.verify()
+                    return data, "llm"
+                except Exception:
+                    fallback = chartgen.text_card_image(source or requirement or prompt)
+                    return fallback, "local"
+
+            self._run_async("正在根据文字生成图片…", work,
+                            on_done=lambda res: self._editor_apply_ai_image(sel, block_id, res))
+            return
+
+        if not sel:
+            messagebox.showinfo("提示", "请先选中要处理的文字。", parent=self.root)
+            return
+        client = self._editor_ai_client()
+        if client is None:
+            messagebox.showinfo("缺少模型", "请先在“大模型配置”页填写 Base URL 和模型名称。", parent=self.root)
+            return
+        if mode == "text_to_table":
+            self._run_async("正在把选中文字整理成表格…",
+                            lambda: editor_ai.text_to_table(client, sel["text"], requirement),
+                            on_done=lambda res: self._editor_apply_ai_table(sel, res))
+        else:
+            label = editor_ai.MODE_LABELS.get(mode, "修改")
+            self._run_async(f"正在{label}选中文字…",
+                            lambda: editor_ai.transform_text(client, mode, sel["text"], requirement),
+                            on_done=lambda new_text: self._editor_apply_ai_text(sel, new_text))
+
+    def _editor_apply_ai_text(self, sel: dict[str, Any], new_text: str):
+        try:
+            self._editor_replace_selection(sel, new_text)
+            self.editor_status_var.set("已用模型结果覆盖选中的原文。")
+            self._log("标书编辑器：AI 文本修改已覆盖原文。")
+        except Exception as e:
+            messagebox.showerror("替换失败", str(e), parent=self.root)
+
+    def _editor_apply_ai_table(self, sel: dict[str, Any], res: tuple[list[str], list[list[str]]]):
+        headers, rows = res
+        if self._editor_insert_block_after(sel["block_id"], "table", rows=[headers] + rows) is None:
+            return
+        try:
+            self.editor_text.delete(sel["start"], sel["end"])
+        except Exception:
+            pass
+        self.editor_status_var.set(f"已将选中文字转换为表格（{len(rows)} 行），并覆盖原文部分。")
+        self._log("标书编辑器：文字成表完成。")
+
+    def _editor_apply_ai_image(self, sel: Optional[dict[str, Any]], block_id: int,
+                               res: tuple[bytes, str]):
+        data, source = res
+        self._editor_insert_image_bytes(data, ".png", after_id=block_id,
+                                        status="已将文字生图结果插入标书。" if source == "llm" else "未调用图片模型，已插入本地文字示意图。")
+        if sel:
+            try:
+                self.editor_text.delete(sel["start"], sel["end"])
+            except Exception:
+                pass
+        self._log("标书编辑器：文字生图完成（" + ("模型生图" if source == "llm" else "本地文字图") + "）。")
+
+    def _editor_collect_blocks(self) -> list[docedit.EditorBlock]:
+        out: list[docedit.EditorBlock] = []
+        for bid, start, end in self._editor_ordered_blocks():
+            b = self._editor_blocks.get(bid)
+            if not b:
+                continue
+            raw = self.editor_text.get(start, end)
+            if raw.endswith("\n"):
+                raw = raw[:-1]
+            images = []
+            for i, img in enumerate(b.images):
+                if self.editor_text.tag_ranges(f"img{bid}_{i}"):
+                    images.append(img)
+            is_table = b.kind == "table" or b.orig_kind == "table"
+            rows: list[list[str]] = []
+            if is_table:
+                rows = [ln.split("\t") for ln in raw.split("\n")] if raw else []
+            out.append(docedit.EditorBlock(
+                id=bid, kind=b.kind, level=b.level,
+                text="" if is_table else raw, images=images, rows=rows,
+                orig_index=b.orig_index, orig_kind=b.orig_kind, orig_text=b.orig_text,
+                orig_rows=b.orig_rows, orig_image_count=b.orig_image_count,
+                table_style=b.table_style,
+            ))
+        return out
+
+    def _editor_export(self):
+        if not self._editor_model:
+            messagebox.showinfo("提示", "请先读取一份 Word 标书。", parent=self.root)
+            return
+        base = os.path.splitext(os.path.basename(self._editor_model.path))[0]
+        out = filedialog.asksaveasfilename(parent=self.root, title="导出 Word", defaultextension=".docx",
+                                           initialfile=base + "-已编辑.docx",
+                                           filetypes=[("Word 文档", "*.docx")])
+        if not out:
+            return
+        if os.path.abspath(out) == os.path.abspath(self._editor_model.path):
+            messagebox.showinfo("提示", "请另存为新文件，避免覆盖原标书。", parent=self.root)
+            return
+        blocks = self._editor_collect_blocks()
+        path = self._editor_model.path
+
+        def work():
+            return docedit.export_document(path, blocks, out)
+
+        def done(saved):
+            self._log(f"标书编辑器：已导出 Word：{saved}")
+            self.editor_status_var.set(f"已导出：{saved}")
+            messagebox.showinfo("导出成功", f"已导出：\n{saved}\n\n已重新读取导出文件，可继续编辑。", parent=self.root)
+            self.editor_path_var.set(saved)
+            self._editor_load_path(saved)
+
+        self._run_async("正在导出 Word（保留原格式并更新目录域）…", work, on_done=done)
+
+    def _action_open_editor(self):
+        path = self.editor_path_var.get().strip()
+        if not path and self._editor_model:
+            path = self._editor_model.path
+        if not path:
+            messagebox.showinfo("提示", "请先生成商务/技术文件，或在“标书预览”页选择 Word 文件。", parent=self.root)
+            return
+        self.nb.select(self.tab_editor)
+        if path == (self._editor_model.path if self._editor_model else None) and self._editor_model:
+            return
+        self.editor_path_var.set(path)
+        self._editor_load_path(path)
 
     def _file_row(self, parent, row: int, label: str, key: str, kind: str, filetypes=None):
         v = self.p_vars.setdefault(key, tk.StringVar())
@@ -445,6 +1115,7 @@ class BidAgentApp:
                     temperature=float(cfg.get("temperature", 0.2)),
                     max_tokens=int(cfg.get("max_tokens", 4096)),
                     use_tools=bool(cfg.get("use_tools", True)),
+                    image_model=str(cfg.get("image_model", "")),
                 )
             self.agent = BidAgent(llm, ctx, progress=self._agent_progress)
             self._agent_sig = sig
@@ -505,6 +1176,7 @@ class BidAgentApp:
             ("模型名称", "model", "例如 deepseek-chat / gpt-4o-mini / qwen-plus"),
             ("Temperature", "temperature", "0–2，默认 0.2"),
             ("Max Tokens", "max_tokens", "单次回复上限，默认 4096"),
+            ("图片模型", "image_model", "可选，用于文字生图；留空时尝试同模型 /images/generations"),
         ]
         for i, (label, key, hint) in enumerate(rows, 1):
             ttk.Label(t, text=label).grid(row=i, column=0, sticky="w", pady=6, padx=(0, 12))
@@ -514,19 +1186,19 @@ class BidAgentApp:
             ttk.Label(t, text=hint, style="Muted.TLabel").grid(row=i, column=2, sticky="w", padx=(12, 0), pady=6)
         self.llm_vars.setdefault("use_tools", tk.BooleanVar(value=True))
         ttk.Checkbutton(t, text="启用工具调用（关闭后模型只能聊天，不能解析/生成/检查文件）",
-                        variable=self.llm_vars["use_tools"]).grid(row=6, column=1, sticky="w", pady=8)
+                        variable=self.llm_vars["use_tools"]).grid(row=7, column=1, sticky="w", pady=8)
 
         btns = ttk.Frame(t)
-        btns.grid(row=7, column=0, columnspan=3, sticky="w", pady=(10, 8))
+        btns.grid(row=8, column=0, columnspan=3, sticky="w", pady=(10, 8))
         self.test_btn = ttk.Button(btns, text="测试连接", command=self._test_connection)
         self.test_btn.pack(side="left")
         self.save_cfg_btn = ttk.Button(btns, text="保存配置", style="Primary.TButton", command=self._save_llm)
         self.save_cfg_btn.pack(side="left", padx=8)
         self.config_msg_var = tk.StringVar(value="")
         ttk.Label(t, textvariable=self.config_msg_var, style="Muted.TLabel").grid(
-            row=8, column=0, columnspan=3, sticky="w")
+            row=9, column=0, columnspan=3, sticky="w")
 
-        ttk.Separator(t, orient="horizontal").grid(row=9, column=0, columnspan=3, sticky="ew", pady=16)
+        ttk.Separator(t, orient="horizontal").grid(row=10, column=0, columnspan=3, sticky="ew", pady=16)
         notes = (
             "说明：\n"
             "1. 程序只把当前项目路径/少量结构化摘要、工具结果和你的问题发给所配置的模型，不发送原始标书全文；\n"
@@ -536,10 +1208,10 @@ class BidAgentApp:
             f"配置文件：{llm_config_path()}"
         )
         ttk.Label(t, text=notes, style="Muted.TLabel", wraplength=1000, justify="left").grid(
-            row=10, column=0, columnspan=3, sticky="w")
+            row=11, column=0, columnspan=3, sticky="w")
 
     def _apply_llm(self, cfg: dict[str, Any]):
-        for k in ("base_url", "api_key", "model"):
+        for k in ("base_url", "api_key", "model", "image_model"):
             self.llm_vars.setdefault(k, tk.StringVar()).set(str(cfg.get(k, "")))
         self.llm_vars.setdefault("temperature", tk.StringVar()).set(str(cfg.get("temperature", 0.2)))
         self.llm_vars.setdefault("max_tokens", tk.StringVar()).set(str(cfg.get("max_tokens", 4096)))
@@ -565,6 +1237,7 @@ class BidAgentApp:
             "base_url": str(self.llm_vars["base_url"].get()).strip(),
             "api_key": str(self.llm_vars["api_key"].get()).strip(),
             "model": str(self.llm_vars["model"].get()).strip(),
+            "image_model": str(self.llm_vars["image_model"].get()).strip(),
             "temperature": temp,
             "max_tokens": max_tokens,
             "use_tools": bool(self.llm_vars["use_tools"].get()),
@@ -626,9 +1299,10 @@ class BidAgentApp:
 1. “大模型配置”页：填 Base URL、API Key、模型名称，测试连接并保存（不配置也能用本地指令按钮）。
 2. “项目”页：选择采购文件、采购公告、技术规范书（可选），填写或通过“读取并选择分标/包…”选择分标/包。
 3. 选择商务/技术投标文件、资产库 DB（以及可选的资产库 Excel）。
-4. 选择“资产目录（图片）”：放营业执照、信用报告、审计报告、资质证书、专利等扫描件；程序会按文件名匹配并自动插入商务/技术文件。
+4. 选择“资产目录（图片）”：放营业执照、信用报告、审计报告、资质证书、专利等扫描件；程序会先用 OCR 识别图片文字（默认），文字不足时可用大模型视觉识别，再按识别结果和文件名自动放入对应章节。
 5. 先点“解析采购文件”，再点“生成商务文件”“生成技术文件”“检查标书”“审计资产库”。
-6. 或在“对话”页直接说：帮我做商务文件 / 帮我做技术文件 / 检查标书 / 看资产库缺口。
+6. 生成后在“标书预览”页点“读取/刷新”：左侧目录树点击导航，右侧直接修改；选中文字后可用“扩写/缩写/改写/优化/文字生图/文字成表”，结果会覆盖原文；也可插入图片、表格、图表；最后“导出 Word”会保留原格式并标记更新目录域。
+7. 或在“对话”页直接说：帮我做商务文件 / 帮我做技术文件 / 检查标书 / 看资产库缺口。
 
 二、对话能力
 · 解析采购文件 → 响应清单（资格、评分点、否决条款、格式清单、输入缺口）；技术规范书一并解析
@@ -642,10 +1316,12 @@ class BidAgentApp:
 · 技术规范书自动生成的2.3～2.6段落仍需逐段复核；未选择规范书时这些章节为待补充框架；价格文件不自动生成；不自动签章、不自动上传；
 · 不编造业绩、证书、人员、财务、信用；
 · 资产目录中匹配到的图片会自动插入；PDF、未匹配或命名不规范的，仍需人工插入；文档中所有【待补充】【待确认】标记必须人工处理；
+· 图片 OCR/视觉分类只是辅助判断，不能替代人工核对证照号、有效期、印章和原件；使用视觉模型时图片会发送到已配置的模型接口；
+· 编辑器会尽量保留原 Word 的封面、页眉页脚和样式；修改过的段落/表格会重建其内容；“文字生图”需要配置图片模型，未配置/调用失败时会插入本地文字示意图；
 · 生成文件前请确认采购文件中的分标/包选择正确。
 
 四、数据与安全
-· 文件默认在本地处理；对话时只发送项目路径/摘要、工具结果和你的问题；
+· 文件默认在本地处理；对话、AI 文本修改、文字生图时只发送选区/要求或摘要；开启大模型图片识别时会把图片发送到模型接口；
 · API Key 用 Windows DPAPI 加密，不写入日志；
 · 修改资产库 Excel 后，需要先“导入资产 Excel”或在命令行 assets import。
 
@@ -807,17 +1483,21 @@ class BidAgentApp:
                 service.parse_project(ctx.procurement, ctx.package,
                                       announcement=ctx.announcement or None, out_dir=ctx.out_dir, tech_spec=ctx.tech_spec or None)
             return service.fill_business_project(ctx.requirements_path, ctx.asset_db, ctx.business_dir,
-                                                 asset_root=ctx.asset_root or None)
+                                                 asset_root=ctx.asset_root or None,
+                                                 vision_config=self.llm_cfg)
 
         def done(res):
             f = res.get("filled", {})
             self._log("商务文件初稿已生成：")
             self._log(f"  业绩 {f.get('projects',0)} / 负责人 {f.get('leaders',0)} / 股东 {f.get('shareholders',0)} / 财务年度 {f.get('finance_years',0)}")
+            ia = res.get("image_analysis") or {}
+            self._log(f"  图片识别：共 {ia.get('images',0)} 张，OCR {ia.get('ocr_used',0)} 张，大模型视觉 {ia.get('vision_used',0)} 张，仅文件名 {ia.get('filename_only',0)} 张")
             self._log(f"  自动插入图片 {len(res.get('inserted_images',[]))} 张 / 待补 {len(res.get('placeholders',[]))} / 待确认 {len(res.get('confirmations',[]))} / 告警 {len(res.get('warnings',[]))}")
             for w in res.get("warnings", [])[:5]:
                 self._log(f"  [告警] {w}")
             self._log(f"  文件：{res.get('output_docx','')}")
             self._log(f"  报告：{res.get('report_md','')}")
+            self._set_editor_path(res.get("output_docx", ""))
             self._refresh_context_labels()
 
         self._run_async("正在生成商务文件…", work, on_done=done)
@@ -841,7 +1521,8 @@ class BidAgentApp:
                                       announcement=ctx.announcement or None,
                                       out_dir=ctx.out_dir, tech_spec=ctx.tech_spec or None)
             return service.fill_technical_project(ctx.requirements_path, ctx.asset_db, ctx.technical_dir,
-                                                  asset_root=ctx.asset_root or None)
+                                                  asset_root=ctx.asset_root or None,
+                                                  vision_config=self.llm_cfg)
 
         def done(res):
             f = res.get("filled", {})
@@ -853,11 +1534,14 @@ class BidAgentApp:
                 self._log(f"  技术规范书：{ts.get('title','')}（{ts.get('section_count',0)} 节），已用于 2.3～2.6")
             else:
                 self._log("  技术规范书：未接入，2.3～2.6 仍为待补充框架")
+            ia = res.get("image_analysis") or {}
+            self._log(f"  图片识别：共 {ia.get('images',0)} 张，OCR {ia.get('ocr_used',0)} 张，大模型视觉 {ia.get('vision_used',0)} 张，仅文件名 {ia.get('filename_only',0)} 张")
             self._log(f"  自动插入图片 {len(res.get('inserted_images',[]))} 张 / 待补 {len(res.get('placeholders',[]))} / 告警 {len(res.get('warnings',[]))}")
             for w in res.get("warnings", [])[:5]:
                 self._log(f"  [告警] {w}")
             self._log(f"  文件：{res.get('output_docx','')}")
             self._log(f"  报告：{res.get('report_md','')}")
+            self._set_editor_path(res.get("output_docx", ""))
             self._refresh_context_labels()
 
         self._run_async("正在生成技术文件…", work, on_done=done)
