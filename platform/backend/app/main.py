@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from bidagent import service
+from bidagent.model_presets import PROVIDER_CHOICES
 
 from . import db, deps, drafts, jobs, llm_config, schemas, security, settings, storage, style_learn, styles
 
@@ -110,7 +111,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="BidAgent Platform", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="BidAgent Platform", version="0.3.1", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins(),
@@ -122,7 +123,7 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "service": "bidagent-platform", "version": "0.3.0"}
+    return {"ok": True, "service": "bidagent-platform", "version": "0.3.1"}
 
 
 # ------------------------------ auth ------------------------------
@@ -147,6 +148,11 @@ def login(body: schemas.LoginRequest) -> dict[str, Any]:
 @app.get("/api/me")
 def me(user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
     return {"user": _user_public(user)}
+
+
+@app.get("/api/model-providers")
+def model_providers(_user: dict[str, Any] = Depends(deps.get_current_user)) -> dict[str, Any]:
+    return {"providers": PROVIDER_CHOICES}
 
 
 @app.get("/api/me/model")

@@ -50,6 +50,17 @@ async function api(path, { method = 'GET', token, body, form } = {}) {
   return res
 }
 
+function inferProviderId(baseUrl, providers) {
+  const norm = (u) => String(u || '').trim().toLowerCase()
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/, '')
+    .replace(/\/v1$/, '')
+  const target = norm(baseUrl)
+  if (!target) return 'custom'
+  const p = (providers || []).find(x => x.base_url && norm(x.base_url) === target)
+  return p ? p.id : 'custom'
+}
+
 function fmtSize(n) {
   if (!n) return '0 B'
   if (n < 1024) return `${n} B`
@@ -712,6 +723,8 @@ function ProjectDetail({ token, projectId, onBack, onRefreshMe, onReview }) {
 
 function ModelView({ token, onRefreshMe }) {
   const [state, setState] = useState(null)
+  const [providers, setProviders] = useState([])
+  const [providerId, setProviderId] = useState('custom')
   const [source, setSource] = useState('platform')
   const [baseUrl, setBaseUrl] = useState('')
   const [model, setModel] = useState('')
@@ -724,9 +737,15 @@ function ModelView({ token, onRefreshMe }) {
 
   async function load() {
     try {
-      const s = await api('/api/me/model', { token })
+      const [s, pd] = await Promise.all([
+        api('/api/me/model', { token }),
+        api('/api/model-providers', { token }),
+      ])
+      const list = pd.providers || []
+      setProviders(list)
       setState(s)
       setSource(s.source === 'user' ? 'user' : 'platform')
+      setProviderId(s.provider || inferProviderId(s.base_url || '', list))
       setBaseUrl(s.base_url || '')
       setModel(s.model || '')
       setTemperature(s.temperature ?? 0.2)
@@ -737,6 +756,17 @@ function ModelView({ token, onRefreshMe }) {
     }
   }
   useEffect(() => { load() }, [token])
+
+  const currentProvider = providers.find(p => p.id === providerId) || null
+
+  function chooseProvider(id) {
+    setProviderId(id)
+    const p = providers.find(x => x.id === id)
+    if (p && p.id !== 'custom') {
+      setBaseUrl(p.base_url || '')
+      setModel((p.models && p.models[0]) || '')
+    }
+  }
 
   async function save(e) {
     e.preventDefault()
@@ -751,6 +781,7 @@ function ModelView({ token, onRefreshMe }) {
       }
       const s = await api('/api/me/model', { method: 'PUT', token, body })
       setState(s)
+      setProviderId(s.provider || inferProviderId(s.base_url || '', providers))
       setApiKey('')
       setSaved('已保存。下一次生成将使用该配置。')
       onRefreshMe?.()
@@ -763,7 +794,7 @@ function ModelView({ token, onRefreshMe }) {
 
   return (
     <main className="page narrow">
-      <div className="page-head"><div><h2>模型配置</h2><p className="muted">支持平台统一模型和用户自有 OpenAI 兼容接口。API Key 加密存储。</p></div></div>
+      <div className="page-head"><div><h2>模型配置</h2><p className="muted">支持平台统一模型和用户自有模型。选择服务商后自动填 Base URL 和默认模型，只需要填写 API Key；Key 加密存储。</p></div></div>
       {state && (
         <p className="muted">当前生效：<b>{state.source === 'user' ? '自有模型' : state.source === 'platform' ? '平台模型' : '未配置'}</b>
           {state.model ? ` · ${state.model}` : ''}{state.has_api_key ? ' · 已配置 Key' : ''}</p>
@@ -777,8 +808,22 @@ function ModelView({ token, onRefreshMe }) {
           <p className="muted">{state?.platform_configured ? '平台已配置默认模型。' : '平台尚未配置默认模型；请使用自有 API Key。'}</p>
         ) : (
           <>
-            <label>API Base URL<input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="https://api.openai.com/v1 / https://api.deepseek.com" required /></label>
-            <label>模型名称<input value={model} onChange={e => setModel(e.target.value)} placeholder="deepseek-chat / qwen-plus / gpt-4o-mini" required /></label>
+            <label>服务商
+              <select value={providerId} onChange={e => chooseProvider(e.target.value)}>
+                {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+            <p className="hint">
+              {providerId === 'custom' ? '手动填写 Base URL 和模型名称。' : '选择服务商后自动填入 Base URL 和默认模型，只需要填写 API Key。'}
+              {currentProvider?.key_url && (
+                <> · <a href={currentProvider.key_url} target="_blank" rel="noreferrer">获取 API Key</a></>
+              )}
+            </p>
+            <label>API Base URL<input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="https://api.deepseek.com" required /></label>
+            <label>模型名称<input list="platform-model-presets" value={model} onChange={e => setModel(e.target.value)} placeholder="deepseek-flash" required /></label>
+            <datalist id="platform-model-presets">
+              {(currentProvider?.models || []).map(m => <option key={m} value={m} />)}
+            </datalist>
             <label>API Key<input type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder={state?.source === 'user' && state?.has_api_key ? '留空则保持已保存的 Key' : '本地服务可留空'} /></label>
             <div className="row-2">
               <label>Temperature<input type="number" step="0.1" min="0" max="2" value={temperature} onChange={e => setTemperature(e.target.value)} /></label>

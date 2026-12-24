@@ -11,11 +11,14 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
+from .model_presets import infer_provider_id, provider_by_id
+
 
 DEFAULT_LLM = {
-    "base_url": "https://api.openai.com/v1",
+    "provider": "deepseek",
+    "base_url": "https://api.deepseek.com",
     "api_key": "",
-    "model": "",
+    "model": "deepseek-flash",
     "temperature": 0.2,
     "max_tokens": 4096,
     "use_tools": True,
@@ -123,13 +126,23 @@ def load_llm_config() -> dict[str, Any]:
         cfg["api_key"] = key
         if err:
             cfg["_api_key_error"] = err
+        pid = str(cfg.get("provider", ""))
+        inferred = infer_provider_id(str(cfg.get("base_url", "")))
+        if "provider" not in data or not provider_by_id(pid):
+            cfg["provider"] = inferred
+        elif pid != "custom" and inferred != pid:
+            cfg["provider"] = inferred
     except Exception as e:
         cfg["_error"] = f"读取配置失败：{e}"
     return cfg
 
 
 def save_llm_config(cfg: dict[str, Any]) -> None:
+    provider = str(cfg.get("provider", "")).strip()
+    if not provider:
+        provider = infer_provider_id(str(cfg.get("base_url", "")))
     out = {
+        "provider": provider,
         "base_url": str(cfg.get("base_url", "")).strip(),
         "model": str(cfg.get("model", "")).strip(),
         "temperature": float(cfg.get("temperature", 0.2)),

@@ -21,6 +21,7 @@ import queue
 import sys
 import threading
 import time
+import webbrowser
 from typing import Any, Callable, Optional
 
 from tkinter import simpledialog
@@ -36,6 +37,15 @@ from .appconfig import (
     save_project_config,
 )
 from .llm import LLMConfig, OpenAICompatibleClient
+from .model_presets import (
+    PROVIDER_CHOICES,
+    infer_provider_id,
+    provider_by_id,
+    provider_image_models,
+    provider_key_url,
+    provider_models,
+    provider_name,
+)
 
 BG = "#EEF3F8"
 CARD = "#FFFFFF"
@@ -1168,55 +1178,132 @@ class BidAgentApp:
     def _build_config_tab(self):
         t = self.tab_config
         t.columnconfigure(1, weight=1)
-        ttk.Label(t, text="配置你自己的大模型（OpenAI 兼容 Chat Completions 接口）",
+        ttk.Label(t, text="配置大模型：先选服务商，自动填地址和默认模型，只需要填 API Key",
                   style="Muted.TLabel").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 14))
+        self._provider_by_name = {p["name"]: p for p in PROVIDER_CHOICES}
+        self.provider_var = tk.StringVar(value="")
+        self.provider_combo = ttk.Combobox(
+            t, textvariable=self.provider_var, state="readonly",
+            values=[p["name"] for p in PROVIDER_CHOICES],
+        )
+        ttk.Label(t, text="服务商").grid(row=1, column=0, sticky="w", pady=6, padx=(0, 12))
+        self.provider_combo.grid(row=1, column=1, sticky="ew", pady=6)
+        self.provider_combo.bind("<<ComboboxSelected>>", self._on_provider_selected)
+        self.provider_hint_var = tk.StringVar(value="选择服务商后自动填入 Base URL 和默认模型；API Key 由你填写。")
+        ttk.Label(t, textvariable=self.provider_hint_var, style="Muted.TLabel").grid(
+            row=1, column=2, sticky="w", padx=(12, 0), pady=6)
+
         rows = [
-            ("API Base URL", "base_url", "例如 https://api.openai.com/v1 或 https://api.deepseek.com"),
+            ("API Base URL", "base_url", "自动填入，也可手动改成代理/内部网关地址"),
             ("API Key", "api_key", "本地服务可留空；Windows 下用 DPAPI 加密保存"),
-            ("模型名称", "model", "例如 deepseek-chat / gpt-4o-mini / qwen-plus"),
+            ("模型名称", "model", "选择服务商后带出默认模型，也可直接修改"),
             ("Temperature", "temperature", "0–2，默认 0.2"),
             ("Max Tokens", "max_tokens", "单次回复上限，默认 4096"),
-            ("图片模型", "image_model", "可选，用于文字生图；留空时尝试同模型 /images/generations"),
+            ("图片模型", "image_model", "可选，用于文字生图；未配置时使用本地文字示意图"),
         ]
-        for i, (label, key, hint) in enumerate(rows, 1):
+        for i, (label, key, hint) in enumerate(rows, 2):
             ttk.Label(t, text=label).grid(row=i, column=0, sticky="w", pady=6, padx=(0, 12))
             var = self.llm_vars.setdefault(key, tk.StringVar())
-            e = ttk.Entry(t, textvariable=var, show="•" if key == "api_key" else "")
+            if key == "model":
+                self.model_combo = ttk.Combobox(t, textvariable=var, state="normal")
+                e = self.model_combo
+            elif key == "image_model":
+                self.image_model_combo = ttk.Combobox(t, textvariable=var, state="normal")
+                e = self.image_model_combo
+            else:
+                e = ttk.Entry(t, textvariable=var, show="•" if key == "api_key" else "")
             e.grid(row=i, column=1, sticky="ew", pady=6)
             ttk.Label(t, text=hint, style="Muted.TLabel").grid(row=i, column=2, sticky="w", padx=(12, 0), pady=6)
         self.llm_vars.setdefault("use_tools", tk.BooleanVar(value=True))
         ttk.Checkbutton(t, text="启用工具调用（关闭后模型只能聊天，不能解析/生成/检查文件）",
-                        variable=self.llm_vars["use_tools"]).grid(row=7, column=1, sticky="w", pady=8)
+                        variable=self.llm_vars["use_tools"]).grid(row=8, column=1, sticky="w", pady=8)
 
         btns = ttk.Frame(t)
-        btns.grid(row=8, column=0, columnspan=3, sticky="w", pady=(10, 8))
+        btns.grid(row=9, column=0, columnspan=3, sticky="w", pady=(10, 8))
         self.test_btn = ttk.Button(btns, text="测试连接", command=self._test_connection)
         self.test_btn.pack(side="left")
         self.save_cfg_btn = ttk.Button(btns, text="保存配置", style="Primary.TButton", command=self._save_llm)
         self.save_cfg_btn.pack(side="left", padx=8)
+        self.key_btn = ttk.Button(btns, text="打开 Key 页面", command=self._open_key_page)
+        self.key_btn.pack(side="left", padx=8)
         self.config_msg_var = tk.StringVar(value="")
         ttk.Label(t, textvariable=self.config_msg_var, style="Muted.TLabel").grid(
-            row=9, column=0, columnspan=3, sticky="w")
+            row=10, column=0, columnspan=3, sticky="w")
 
-        ttk.Separator(t, orient="horizontal").grid(row=10, column=0, columnspan=3, sticky="ew", pady=16)
+        ttk.Separator(t, orient="horizontal").grid(row=11, column=0, columnspan=3, sticky="ew", pady=16)
         notes = (
             "说明：\n"
-            "1. 程序只把当前项目路径/少量结构化摘要、工具结果和你的问题发给所配置的模型，不发送原始标书全文；\n"
-            "2. API Key 不会写入日志；Windows 下用当前用户的 DPAPI 加密保存；\n"
-            "3. 不同模型对 tools/function calling 的兼容性不同；不支持时程序会自动退回本地指令模式；\n"
-            "4. 程序不会自动签章、自动决定报价或上传平台。\n"
+            "1. 服务商预设包括 DeepSeek、Kimi、智谱 GLM、通义千问、OpenAI、Gemini、OpenRouter、Groq、本地 Ollama 和自定义；\n"
+            "2. 模型名称会随厂商更新，预填不适用时可直接在模型下拉框中修改；\n"
+            "3. 程序只把当前项目路径/少量结构化摘要、工具结果和你的问题发给所配置的模型，不发送原始标书全文；\n"
+            "4. API Key 不会写入日志；Windows 下用当前用户的 DPAPI 加密保存；\n"
+            "5. 不同模型对 tools/function calling 的兼容性不同；不支持时程序会自动退回本地指令模式；\n"
+            "6. 程序不会自动签章、自动决定报价或上传平台。\n"
             f"配置文件：{llm_config_path()}"
         )
         ttk.Label(t, text=notes, style="Muted.TLabel", wraplength=1000, justify="left").grid(
-            row=11, column=0, columnspan=3, sticky="w")
+            row=12, column=0, columnspan=3, sticky="w")
+
+    def _on_provider_selected(self, _event=None):
+        p = self._provider_by_name.get(self.provider_var.get())
+        if not p:
+            return
+        if p["id"] == "custom":
+            self._current_key_url = ""
+            self.model_combo.configure(values=[])
+            self.image_model_combo.configure(values=[])
+            self.provider_hint_var.set("手动填写 Base URL、模型名称和 API Key。")
+            self.key_btn.configure(state="disabled")
+            return
+        self.llm_vars["base_url"].set(p.get("base_url", ""))
+        models = list(p.get("models") or [])
+        self.model_combo.configure(values=models)
+        self.llm_vars["model"].set(models[0] if models else "")
+        image_models = list(p.get("image_models") or [])
+        self.image_model_combo.configure(values=image_models)
+        self.llm_vars["image_model"].set(image_models[0] if image_models else "")
+        self._current_key_url = str(p.get("key_url") or "")
+        self.key_btn.configure(state="normal" if self._current_key_url else "disabled")
+        self.provider_hint_var.set(str(p.get("note") or ""))
+        self.config_msg_var.set("已填入服务商地址和默认模型；填写 API Key 后点“测试连接”。")
+
+    def _open_key_page(self):
+        url = str(getattr(self, "_current_key_url", "") or "").strip()
+        if not url:
+            messagebox.showinfo("提示", "当前服务商没有可打开的 Key 页面。", parent=self.root)
+            return
+        try:
+            webbrowser.open(url)
+        except Exception as e:
+            messagebox.showerror("打开失败", str(e), parent=self.root)
 
     def _apply_llm(self, cfg: dict[str, Any]):
+        provider_id = str(cfg.get("provider", "")).strip()
+        p = provider_by_id(provider_id)
+        if not p:
+            provider_id = infer_provider_id(str(cfg.get("base_url", "")))
+            p = provider_by_id(provider_id)
+        if p and p["id"] != "custom":
+            inferred = infer_provider_id(str(cfg.get("base_url", "")))
+            if inferred != p["id"]:
+                provider_id = inferred
+                p = provider_by_id(provider_id)
+        p = p or PROVIDER_CHOICES[-1]
+        self.provider_var.set(p["name"])
+        models = list(p.get("models") or [])
+        image_models = list(p.get("image_models") or [])
+        self.model_combo.configure(values=models)
+        self.image_model_combo.configure(values=image_models)
+        self._current_key_url = str(p.get("key_url") or "")
+        self.key_btn.configure(state="normal" if self._current_key_url else "disabled")
+        self.provider_hint_var.set(str(p.get("note") or ""))
         for k in ("base_url", "api_key", "model", "image_model"):
             self.llm_vars.setdefault(k, tk.StringVar()).set(str(cfg.get(k, "")))
         self.llm_vars.setdefault("temperature", tk.StringVar()).set(str(cfg.get("temperature", 0.2)))
         self.llm_vars.setdefault("max_tokens", tk.StringVar()).set(str(cfg.get("max_tokens", 4096)))
         self.llm_vars.setdefault("use_tools", tk.BooleanVar(value=True)).set(bool(cfg.get("use_tools", True)))
         self.llm_cfg = dict(cfg)
+        self.llm_cfg["provider"] = p["id"]
         if cfg.get("_api_key_error"):
             self.config_msg_var.set(cfg["_api_key_error"])
         elif cfg.get("_error"):
@@ -1233,8 +1320,14 @@ class BidAgentApp:
             raise ValueError("Max Tokens 必须是整数")
         if temp < 0 or temp > 2:
             raise ValueError("Temperature 建议在 0–2 之间")
+        base_url = str(self.llm_vars["base_url"].get()).strip()
+        selected = self._provider_by_name.get(self.provider_var.get())
+        provider_id = selected["id"] if selected else "custom"
+        if provider_id != "custom" and infer_provider_id(base_url) != provider_id:
+            provider_id = "custom"
         return {
-            "base_url": str(self.llm_vars["base_url"].get()).strip(),
+            "provider": provider_id,
+            "base_url": base_url,
             "api_key": str(self.llm_vars["api_key"].get()).strip(),
             "model": str(self.llm_vars["model"].get()).strip(),
             "image_model": str(self.llm_vars["image_model"].get()).strip(),
@@ -1251,7 +1344,7 @@ class BidAgentApp:
             messagebox.showerror("保存失败", str(e), parent=self.root)
             return
         self.llm_cfg = cfg
-        self.config_msg_var.set("已保存。下次对话生效。")
+        self.config_msg_var.set("已保存。下次对话、图片识别和编辑器 AI 修改生效。")
         self._refresh_context_labels()
         self._status("模型配置已保存")
 
@@ -1296,7 +1389,7 @@ class BidAgentApp:
         content = f"""BidAgent 标书助手 v{core_version}
 
 一、建议使用顺序
-1. “大模型配置”页：填 Base URL、API Key、模型名称，测试连接并保存（不配置也能用本地指令按钮）。
+1. “大模型配置”页：先选服务商（DeepSeek/Kimi/智谱 GLM/通义千问/OpenAI/Gemini/OpenRouter/Groq/本地 Ollama/自定义），自动填入 Base URL 和默认模型；只需要填 API Key，点“测试连接”并保存（不配置也能用本地指令按钮）。
 2. “项目”页：选择采购文件、采购公告、技术规范书（可选），填写或通过“读取并选择分标/包…”选择分标/包。
 3. 选择商务/技术投标文件、资产库 DB（以及可选的资产库 Excel）。
 4. 选择“资产目录（图片）”：放营业执照、信用报告、审计报告、资质证书、专利等扫描件；程序会先用 OCR 识别图片文字（默认），文字不足时可用大模型视觉识别，再按识别结果和文件名自动放入对应章节。
@@ -1622,7 +1715,7 @@ class BidAgentApp:
         parsed = "是" if s.get("是否已解析") else "否"
         mode = "本地指令"
         if str(self.llm_cfg.get("base_url", "")).strip() and str(self.llm_cfg.get("model", "")).strip():
-            mode = f"模型 {self.llm_cfg.get('model','')}"
+            mode = f"{provider_name(self.llm_cfg.get('provider',''))} / {self.llm_cfg.get('model','')}"
         self.chat_ctx_var.set(f"包：{s.get('分标/包') or '未选择'} ｜ 已解析：{parsed} ｜ 输出：{s.get('输出目录','')} ｜ 模式：{mode}")
         self.project_hint_var.set(
             f"采购文件：{'已选择' if s.get('采购文件') else '未选择'} ｜ "

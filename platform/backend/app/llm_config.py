@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 from bidagent.llm import LLMConfig
+from bidagent.model_presets import infer_provider_id
 
 from . import db, security
 from .settings import platform_llm_config
@@ -16,6 +17,7 @@ def model_state(user_id: int) -> dict:
     if row and row.get("source") == "user" and row.get("base_url") and row.get("model"):
         return {
             "source": "user",
+            "provider": infer_provider_id(row.get("base_url", "")),
             "base_url": row.get("base_url", ""),
             "model": row.get("model", ""),
             "has_api_key": bool(row.get("api_key_enc")),
@@ -27,6 +29,7 @@ def model_state(user_id: int) -> dict:
     if platform:
         return {
             "source": "platform",
+            "provider": infer_provider_id(platform.base_url),
             "base_url": platform.base_url,
             "model": platform.model,
             "has_api_key": bool(platform.api_key),
@@ -37,6 +40,7 @@ def model_state(user_id: int) -> dict:
         }
     return {
         "source": "none",
+        "provider": "custom",
         "base_url": "",
         "model": "",
         "has_api_key": False,

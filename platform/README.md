@@ -2,7 +2,7 @@
 
 面向投标团队的 Web 平台：用户上传采购文件、技术规范书、资产库后，由大模型根据规范书生成技术应答，并由本地规则/代码校验引用、覆盖范围和资产事实。
 
-当前是 **MVP（0.3.0）**，适合私有化/内网试点，不是公网 SaaS 的最终形态。
+当前是 **MVP（0.3.1）**，适合私有化/内网试点，不是公网 SaaS 的最终形态。
 
 ## 已实现
 
@@ -54,7 +54,7 @@ $env:BIDAGENT_ADMIN_EMAIL = "admin@example.com"
 $env:BIDAGENT_ADMIN_PASSWORD = "change-me-now"
 $env:BIDAGENT_PLATFORM_LLM_BASE_URL = "https://api.deepseek.com"
 $env:BIDAGENT_PLATFORM_LLM_API_KEY = "你的平台Key"
-$env:BIDAGENT_PLATFORM_LLM_MODEL = "deepseek-chat"
+$env:BIDAGENT_PLATFORM_LLM_MODEL = "deepseek-flash"
 
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
@@ -103,12 +103,13 @@ docker compose up -d --build
 登录后在“模型配置”页选择：
 
 - **使用平台模型**：使用环境变量 `BIDAGENT_PLATFORM_LLM_*`；
-- **使用我的 API Key**：填写 Base URL、模型名称、API Key。平台使用 `BIDAGENT_SECRET_KEY` 对 Key 做对称加密；接口不会返回 Key 明文。
+- **使用我的 API Key**：先从“服务商”下拉选择 DeepSeek / Kimi / 智谱 GLM / 通义千问 / OpenAI / Google Gemini / OpenRouter / Groq / 本地 Ollama / 自定义，系统会自动填入 Base URL 和默认模型；然后只需要填 API Key（模型名称仍可修改）。平台使用 `BIDAGENT_SECRET_KEY` 对 Key 做对称加密；接口不会返回 Key 明文。
 
 ## 平台 API 概览
 
 - `POST /api/auth/register`：邀请码注册；
 - `POST /api/auth/login`：登录；
+- `GET /api/model-providers`：服务商预设（Base URL、默认模型、Key 页面）；
 - `GET/PUT /api/me/model`：查看/配置模型；
 - `GET /api/me/style`、`POST /api/me/style/samples`、`POST /api/me/style/learn`、`DELETE /api/me/style`：
   风格样本、风格学习与清空；

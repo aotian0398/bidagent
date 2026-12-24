@@ -103,6 +103,14 @@ class PlatformApiTest(unittest.TestCase):
             user_id = me.json()["user"]["id"]
             self.assertEqual(me.json()["user"]["quota_generations"], 5)
 
+            providers = client.get("/api/model-providers", headers=uh)
+            self.assertEqual(providers.status_code, 200)
+            ids = [p["id"] for p in providers.json()["providers"]]
+            self.assertIn("deepseek", ids)
+            self.assertIn("kimi", ids)
+            self.assertIn("glm", ids)
+            self.assertIn("custom", ids)
+
             st = client.post("/api/me/style/samples", headers=uh,
                              files={"file": ("history.docx", _style_docx_bytes(), "application/octet-stream")})
             self.assertEqual(st.status_code, 200, st.text)
@@ -211,6 +219,7 @@ class PlatformApiTest(unittest.TestCase):
             self.assertEqual(cfg.status_code, 200, cfg.text)
             state = cfg.json()
             self.assertEqual(state["source"], "user")
+            self.assertEqual(state["provider"], "custom")
             self.assertTrue(state["has_api_key"])
             self.assertNotIn("sk-secret", str(state))
 
