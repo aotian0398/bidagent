@@ -175,12 +175,15 @@ def generate_image_bytes(cfg: dict[str, Any] | LLMConfig, prompt: str) -> bytes:
     if isinstance(cfg, LLMConfig):
         c = cfg
     else:
+        from .llm import normalize_custom_headers, normalize_session_id
         c = LLMConfig(
             base_url=str(cfg.get("base_url", "")).strip(),
             api_key=str(cfg.get("api_key", "")),
             model=str(cfg.get("model", "")).strip(),
             image_model=str(cfg.get("image_model", "")).strip(),
             temperature=0.2, max_tokens=1000, use_tools=False,
+            session_id=normalize_session_id(cfg.get("session_id") or ""),
+            custom_headers=normalize_custom_headers(cfg.get("custom_headers") or {}),
         )
     if not c.base_url or not (c.image_model or c.model):
         raise LLMError("未配置图片模型或 API Base URL")

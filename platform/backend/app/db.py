@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS model_configs (
   temperature REAL NOT NULL DEFAULT 0.2,
   max_tokens INTEGER NOT NULL DEFAULT 6000,
   use_tools INTEGER NOT NULL DEFAULT 0,
+  session_id TEXT NOT NULL DEFAULT '',
+  custom_headers_json TEXT NOT NULL DEFAULT '{}',
   updated_at TEXT NOT NULL,
   FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -168,6 +170,14 @@ def init_db() -> None:
         for col in ("bid_business_path", "bid_technical_path", "asset_root_path"):
             if col not in cols:
                 con.execute(f"ALTER TABLE projects ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+        # 兼容旧版本数据库：补齐模型配置的会话 ID / 自定义请求头
+        mcols = {r[1] for r in con.execute("PRAGMA table_info(model_configs)").fetchall()}
+        for col, ddl in (
+            ("session_id", "TEXT NOT NULL DEFAULT ''"),
+            ("custom_headers_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ):
+            if col not in mcols:
+                con.execute(f"ALTER TABLE model_configs ADD COLUMN {col} {ddl}")
         con.commit()
     finally:
         con.close()

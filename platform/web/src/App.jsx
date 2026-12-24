@@ -68,6 +68,30 @@ function fmtSize(n) {
   return `${(n / 1048576).toFixed(1)} MB`
 }
 
+function headersToText(headers) {
+  return Object.entries(headers || {}).map(([name, value]) => `${name}: ${value}`).join('\n')
+}
+
+function textToHeaders(text) {
+  const out = {}
+  for (const [index, line] of String(text || '').split(/\r?\n/).entries()) {
+    const raw = line.trim()
+    if (!raw || raw.startsWith('#')) continue
+    const pos = raw.indexOf(':')
+    if (pos <= 0) throw new Error(`自定义请求头第 ${index + 1} 行格式应为 Name: Value`)
+    const name = raw.slice(0, pos).trim()
+    const value = raw.slice(pos + 1).trim()
+    if (!/^[!#$%&'*+\-.^_|~0-9A-Za-z]+$/.test(name)) throw new Error(`自定义请求头名称不合法：${name}`)
+    if (/[\u0000-\u001f\u007f]/.test(value) || [...value].some(ch => ch.charCodeAt(0) > 255)) {
+      throw new Error(`请求头 ${name} 的值不能包含控制字符或非 Latin-1 字符`)
+    }
+    const oldKey = Object.keys(out).find(k => k.toLowerCase() === name.toLowerCase())
+    if (oldKey) delete out[oldKey]
+    out[name] = value
+  }
+  return out
+}
+
 function AuthView({ onLogin }) {
   const [mode, setMode] = useState('login')
   const [email, setEmail] = useState('')
@@ -729,6 +753,8 @@ function ModelView({ token, onRefreshMe }) {
   const [baseUrl, setBaseUrl] = useState('')
   const [model, setModel] = useState('')
   const [apiKey, setApiKey] = useState('')
+  const [sessionId, setSessionId] = useState('')
+  const [customHeaders, setCustomHeaders] = useState('')
   const [temperature, setTemperature] = useState(0.2)
   const [maxTokens, setMaxTokens] = useState(6000)
   const [error, setError] = useState('')
@@ -748,6 +774,8 @@ function ModelView({ token, onRefreshMe }) {
       setProviderId(s.provider || inferProviderId(s.base_url || '', list))
       setBaseUrl(s.base_url || '')
       setModel(s.model || '')
+      setSessionId(s.source === 'user' ? (s.session_id || '') : '')
+      setCustomHeaders(headersToText(s.custom_headers || {}))
       setTemperature(s.temperature ?? 0.2)
       setMaxTokens(s.max_tokens ?? 6000)
       setApiKey('')
@@ -776,12 +804,18 @@ function ModelView({ token, onRefreshMe }) {
       if (source === 'platform') {
         body = { source: 'platform' }
       } else {
-        body = { source: 'user', base_url: baseUrl, model, temperature: Number(temperature), max_tokens: Number(maxTokens) }
+        body = {
+          source: 'user', base_url: baseUrl, model,
+          temperature: Number(temperature), max_tokens: Number(maxTokens),
+          session_id: sessionId.trim(), custom_headers: textToHeaders(customHeaders),
+        }
         if (apiKey.trim()) body.api_key = apiKey.trim()
       }
       const s = await api('/api/me/model', { method: 'PUT', token, body })
       setState(s)
       setProviderId(s.provider || inferProviderId(s.base_url || '', providers))
+      setSessionId(s.source === 'user' ? (s.session_id || '') : '')
+      setCustomHeaders(headersToText(s.custom_headers || {}))
       setApiKey('')
       setSaved('已保存。下一次生成将使用该配置。')
       onRefreshMe?.()
@@ -825,6 +859,14 @@ function ModelView({ token, onRefreshMe }) {
               {(currentProvider?.models || []).map(m => <option key={m} value={m} />)}
             </datalist>
             <label>API Key<input type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder={state?.source === 'user' && state?.has_api_key ? '留空则保持已保存的 Key' : '本地服务可留空'} /></label>
+            {providerId === 'opencodego' && (
+              <p className="hint">OpenCode Go 请求需要带 <code>x-opencode-session</code> 会话头；Session ID 留空时，每次生成任务会自动生成一个 <code>ses_…</code> 并稳定复用于该任务的多次模型调用。</p>
+            )}
+            <label>Session ID<input value={sessionId} onChange={e => setSessionId(e.target.value)} placeholder="留空：OpenCode Go 自动生成 ses_…" /></label>
+            <label>自定义请求头（每行一个 Name: Value）
+              <textarea rows={3} value={customHeaders} onChange={e => setCustomHeaders(e.target.value)} placeholder={'X-Tenant: demo\nX-Trace: bidagent'} />
+            </label>
+            <p className="hint">自定义请求头会随该模型的 Chat / 图片请求发送；请勿在这里重复填写 API Key。</p>
             <div className="row-2">
               <label>Temperature<input type="number" step="0.1" min="0" max="2" value={temperature} onChange={e => setTemperature(e.target.value)} /></label>
               <label>Max Tokens<input type="number" min="256" max="32000" value={maxTokens} onChange={e => setMaxTokens(e.target.value)} /></label>

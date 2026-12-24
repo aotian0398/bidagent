@@ -25,6 +25,7 @@ class ConfigTest(unittest.TestCase):
                     "base_url": "http://127.0.0.1:8000/v1", "api_key": "sk-secret-123",
                     "model": "mock", "image_model": "mock-image",
                     "temperature": 0.1, "max_tokens": 128, "use_tools": True,
+                    "session_id": "ses_roundtrip", "custom_headers": {"X-Tenant": "alpha"},
                 })
                 raw = appconfig.llm_config_path().read_text(encoding="utf-8")
                 self.assertNotIn("sk-secret-123", raw)
@@ -34,6 +35,10 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(cfg["image_model"], "mock-image")
                 self.assertEqual(cfg["base_url"], "http://127.0.0.1:8000/v1")
                 self.assertEqual(cfg["provider"], "custom")
+                self.assertEqual(cfg["session_id"], "ses_roundtrip")
+                self.assertEqual(cfg["custom_headers"], {"X-Tenant": "alpha"})
+                raw_json = json.loads(raw)
+                self.assertEqual(raw_json["custom_headers"], {"X-Tenant": "alpha"})
             finally:
                 if old is None:
                     os.environ.pop("BID_AGENT_HOME", None)

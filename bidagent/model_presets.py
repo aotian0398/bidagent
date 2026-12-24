@@ -90,6 +90,30 @@ PROVIDERS: list[dict[str, Any]] = [
         "key_url": "",
         "note": "本机 Ollama 已拉取对应模型；API Key 可留空",
     },
+    {
+        "id": "opencodego",
+        "name": "OpenCode Go",
+        "base_url": "https://opencode.ai/inference/go/openai/v1",
+        "models": [
+            "deepseek-v4.1-flash",
+            "glm-5.4",
+            "glm-5.3",
+            "glm-5.3-flash",
+            "kimi-k3.2-flash",
+            "kimi-k3.1-pro",
+            "kimi-k3",
+            "deepseek-v4-pro",
+            "minimax-m4",
+            "minimax-m3.1-flash",
+            "mimo-v2.6-pro",
+            "mimo-v2.6-flash",
+        ],
+        "image_models": [],
+        "key_url": "https://opencode.ai/console",
+        "note": "OpenCode Go 订阅，使用 Console API Key；请求自动携带 x-opencode-session 会话头",
+        "requires_session": True,
+        "session_header": "x-opencode-session",
+    },
 ]
 
 CUSTOM_PROVIDER: dict[str, Any] = {

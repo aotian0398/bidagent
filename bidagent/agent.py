@@ -8,11 +8,11 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Optional
 
 from . import service
-from .llm import LLMConfig, LLMError, OpenAICompatibleClient
+from .llm import LLMConfig, LLMError, OpenAICompatibleClient, normalize_custom_headers
 
 
 @dataclass
@@ -167,12 +167,25 @@ SYSTEM_PROMPT = """你是“标书助手”，为投标团队制作、检查标�
 class BidAgent:
     def __init__(self, llm: Optional[LLMConfig], ctx: ProjectContext,
                  history: Optional[list[dict[str, Any]]] = None,
-                 progress: Optional[Callable[[str], None]] = None):
+                 progress: Optional[Callable[[str], None]] = None,
+                 session_id: Optional[str] = None,
+                 custom_headers: Optional[dict[str, str]] = None):
+        if llm is not None and (session_id is not None or custom_headers is not None):
+            merged = dict(llm.custom_headers or {})
+            merged.update(custom_headers or {})
+            llm = replace(
+                llm,
+                session_id=session_id if session_id is not None else llm.session_id,
+                custom_headers=normalize_custom_headers(merged),
+            )
         self.llm = llm
         self.ctx = ctx
         self.history = history if history is not None else []
         self.progress = progress or (lambda _msg: None)
         self.client = OpenAICompatibleClient(llm) if (llm and llm.base_url and llm.model) else None
+        # 同一 Agent 对话内复用同一 session ID；留空且使用 OpenCode Go 时由客户端自动生成。
+        self.session_id = self.client.session_id if self.client else ""
+        self.custom_headers = normalize_custom_headers(self.llm.custom_headers) if self.client and self.llm else {}
 
     # ---- 工具执行 ----
     def _run_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:

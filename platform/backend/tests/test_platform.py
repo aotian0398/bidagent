@@ -109,6 +109,7 @@ class PlatformApiTest(unittest.TestCase):
             self.assertIn("deepseek", ids)
             self.assertIn("kimi", ids)
             self.assertIn("glm", ids)
+            self.assertIn("opencodego", ids)
             self.assertIn("custom", ids)
 
             st = client.post("/api/me/style/samples", headers=uh,
@@ -215,13 +216,27 @@ class PlatformApiTest(unittest.TestCase):
 
             cfg = client.put("/api/me/model", headers=uh, json={
                 "source": "user", "base_url": "http://127.0.0.1:9999/v1",
-                "api_key": "sk-secret", "model": "mock", "temperature": 0.2, "max_tokens": 4096})
+                "api_key": "sk-secret", "model": "mock", "temperature": 0.2, "max_tokens": 4096,
+                "session_id": "ses_platform_test",
+                "custom_headers": {"X-Tenant": "alpha", "X-Trace": "platform"}})
             self.assertEqual(cfg.status_code, 200, cfg.text)
             state = cfg.json()
             self.assertEqual(state["source"], "user")
             self.assertEqual(state["provider"], "custom")
             self.assertTrue(state["has_api_key"])
             self.assertNotIn("sk-secret", str(state))
+            self.assertEqual(state["session_id"], "ses_platform_test")
+            self.assertEqual(state["custom_headers"], {"X-Tenant": "alpha", "X-Trace": "platform"})
+            from app import llm_config
+            resolved = llm_config.resolve_llm_config(user_id)
+            self.assertEqual(resolved.session_id, "ses_platform_test")
+            self.assertEqual(resolved.custom_headers, {"X-Tenant": "alpha", "X-Trace": "platform"})
+
+            bad_header = client.put("/api/me/model", headers=uh, json={
+                "source": "user", "base_url": "http://127.0.0.1:9999/v1",
+                "api_key": "sk-secret", "model": "mock",
+                "custom_headers": {"X-Bad": "ok\r\nX-Injected: yes"}})
+            self.assertEqual(bad_header.status_code, 400)
 
             back = client.put("/api/me/model", headers=uh, json={"source": "platform"})
             self.assertEqual(back.status_code, 200)
@@ -236,6 +251,40 @@ class PlatformApiTest(unittest.TestCase):
 
             bad_token = client.get("/api/me", headers={"Authorization": "Bearer invalid"})
             self.assertEqual(bad_token.status_code, 401)
+
+    def test_platform_env_custom_headers_and_session(self):
+        from app import llm_config, settings
+        keys = (
+            "BIDAGENT_PLATFORM_LLM_BASE_URL", "BIDAGENT_PLATFORM_LLM_MODEL",
+            "BIDAGENT_PLATFORM_LLM_API_KEY", "BIDAGENT_PLATFORM_LLM_SESSION_ID",
+            "BIDAGENT_PLATFORM_LLM_CUSTOM_HEADERS",
+        )
+        old = {k: os.environ.get(k) for k in keys}
+        try:
+            os.environ["BIDAGENT_PLATFORM_LLM_BASE_URL"] = "https://opencode.ai/inference/go/openai/v1"
+            os.environ["BIDAGENT_PLATFORM_LLM_MODEL"] = "glm-5.4"
+            os.environ["BIDAGENT_PLATFORM_LLM_API_KEY"] = "oc_sk_test"
+            os.environ["BIDAGENT_PLATFORM_LLM_SESSION_ID"] = "ses_platform_env"
+            os.environ["BIDAGENT_PLATFORM_LLM_CUSTOM_HEADERS"] = json.dumps({"X-Tenant": "platform-env"})
+            cfg = settings.platform_llm_config()
+            self.assertEqual(cfg.endpoint(), "https://opencode.ai/inference/go/openai/v1/chat/completions")
+            self.assertEqual(cfg.session_id, "ses_platform_env")
+            self.assertEqual(cfg.custom_headers, {"X-Tenant": "platform-env"})
+            state = llm_config.model_state(999999)
+            self.assertEqual(state["source"], "platform")
+            self.assertEqual(state["session_id"], "ses_platform_env")
+            self.assertTrue(state["has_custom_headers"])
+            self.assertEqual(state["custom_headers"], {})
+
+            os.environ["BIDAGENT_PLATFORM_LLM_CUSTOM_HEADERS"] = "not-json"
+            with self.assertRaises(ValueError):
+                settings.platform_llm_config()
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 def tearDownModule():

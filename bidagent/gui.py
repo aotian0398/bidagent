@@ -36,7 +36,13 @@ from .appconfig import (
     save_llm_config,
     save_project_config,
 )
-from .llm import LLMConfig, OpenAICompatibleClient
+from .llm import (
+    LLMConfig,
+    OpenAICompatibleClient,
+    format_custom_headers,
+    normalize_custom_headers,
+    normalize_session_id,
+)
 from .model_presets import (
     PROVIDER_CHOICES,
     infer_provider_id,
@@ -801,6 +807,8 @@ class BidAgentApp:
             temperature=float(cfg.get("temperature", 0.2)),
             max_tokens=int(cfg.get("max_tokens", 4096)),
             use_tools=False,
+            session_id=str(cfg.get("session_id", "")),
+            custom_headers=normalize_custom_headers(cfg.get("custom_headers") or {}),
         )
         return OpenAICompatibleClient(llm)
 
@@ -1126,6 +1134,8 @@ class BidAgentApp:
                     max_tokens=int(cfg.get("max_tokens", 4096)),
                     use_tools=bool(cfg.get("use_tools", True)),
                     image_model=str(cfg.get("image_model", "")),
+                    session_id=str(cfg.get("session_id", "")),
+                    custom_headers=normalize_custom_headers(cfg.get("custom_headers") or {}),
                 )
             self.agent = BidAgent(llm, ctx, progress=self._agent_progress)
             self._agent_sig = sig
@@ -1168,6 +1178,8 @@ class BidAgentApp:
         return (
             str(cfg.get("base_url", "")), str(cfg.get("model", "")), str(cfg.get("api_key", "")),
             bool(cfg.get("use_tools", True)),
+            str(cfg.get("session_id", "")),
+            tuple(sorted((cfg.get("custom_headers") or {}).items())),
             ctx.procurement, ctx.announcement, ctx.package, ctx.biz, ctx.tech, ctx.tech_spec,
             ctx.asset_db, ctx.asset_root, ctx.out_root,
         )
@@ -1197,6 +1209,7 @@ class BidAgentApp:
             ("API Base URL", "base_url", "自动填入，也可手动改成代理/内部网关地址"),
             ("API Key", "api_key", "本地服务可留空；Windows 下用 DPAPI 加密保存"),
             ("模型名称", "model", "选择服务商后带出默认模型，也可直接修改"),
+            ("Session ID", "session_id", "OpenCode Go 必带 x-opencode-session；留空时自动生成 ses_…"),
             ("Temperature", "temperature", "0–2，默认 0.2"),
             ("Max Tokens", "max_tokens", "单次回复上限，默认 4096"),
             ("图片模型", "image_model", "可选，用于文字生图；未配置时使用本地文字示意图"),
@@ -1214,12 +1227,23 @@ class BidAgentApp:
                 e = ttk.Entry(t, textvariable=var, show="•" if key == "api_key" else "")
             e.grid(row=i, column=1, sticky="ew", pady=6)
             ttk.Label(t, text=hint, style="Muted.TLabel").grid(row=i, column=2, sticky="w", padx=(12, 0), pady=6)
+        ttk.Label(t, text="自定义请求头").grid(row=9, column=0, sticky="nw", pady=6, padx=(0, 12))
+        self.custom_headers_text = tk.Text(
+            t, height=3, wrap="word", font=(self.ui_font, 9), bg="#FFFFFF", fg=TEXT,
+            relief="solid", borderwidth=1, highlightthickness=1, highlightbackground=BORDER,
+            insertbackground=TEXT, padx=6, pady=4,
+        )
+        self.custom_headers_text.grid(row=9, column=1, sticky="ew", pady=6)
+        ttk.Label(
+            t, text="每行一个 Name: Value（如 X-Tenant: demo）；随 Chat/图片请求发送",
+            style="Muted.TLabel", wraplength=300, justify="left",
+        ).grid(row=9, column=2, sticky="nw", padx=(12, 0), pady=6)
         self.llm_vars.setdefault("use_tools", tk.BooleanVar(value=True))
         ttk.Checkbutton(t, text="启用工具调用（关闭后模型只能聊天，不能解析/生成/检查文件）",
-                        variable=self.llm_vars["use_tools"]).grid(row=8, column=1, sticky="w", pady=8)
+                        variable=self.llm_vars["use_tools"]).grid(row=10, column=1, sticky="w", pady=8)
 
         btns = ttk.Frame(t)
-        btns.grid(row=9, column=0, columnspan=3, sticky="w", pady=(10, 8))
+        btns.grid(row=11, column=0, columnspan=3, sticky="w", pady=(10, 8))
         self.test_btn = ttk.Button(btns, text="测试连接", command=self._test_connection)
         self.test_btn.pack(side="left")
         self.save_cfg_btn = ttk.Button(btns, text="保存配置", style="Primary.TButton", command=self._save_llm)
@@ -1228,21 +1252,23 @@ class BidAgentApp:
         self.key_btn.pack(side="left", padx=8)
         self.config_msg_var = tk.StringVar(value="")
         ttk.Label(t, textvariable=self.config_msg_var, style="Muted.TLabel").grid(
-            row=10, column=0, columnspan=3, sticky="w")
+            row=12, column=0, columnspan=3, sticky="w")
 
-        ttk.Separator(t, orient="horizontal").grid(row=11, column=0, columnspan=3, sticky="ew", pady=16)
+        ttk.Separator(t, orient="horizontal").grid(row=13, column=0, columnspan=3, sticky="ew", pady=16)
         notes = (
             "说明：\n"
-            "1. 服务商预设包括 DeepSeek、Kimi、智谱 GLM、通义千问、OpenAI、Gemini、OpenRouter、Groq、本地 Ollama 和自定义；\n"
+            "1. 服务商预设包括 DeepSeek、Kimi、智谱 GLM、通义千问、OpenAI、Gemini、OpenRouter、Groq、本地 Ollama、OpenCode Go 和自定义；\n"
             "2. 模型名称会随厂商更新，预填不适用时可直接在模型下拉框中修改；\n"
-            "3. 程序只把当前项目路径/少量结构化摘要、工具结果和你的问题发给所配置的模型，不发送原始标书全文；\n"
-            "4. API Key 不会写入日志；Windows 下用当前用户的 DPAPI 加密保存；\n"
-            "5. 不同模型对 tools/function calling 的兼容性不同；不支持时程序会自动退回本地指令模式；\n"
-            "6. 程序不会自动签章、自动决定报价或上传平台。\n"
+            "3. OpenCode Go 的请求会携带 x-opencode-session 会话头：Session ID 留空时，每个 Agent 对话/客户端自动生成；填写后固定使用；\n"
+            "4. 自定义请求头每行写 Name: Value，会随请求发送并保存在本地配置文件，请勿在此重复填写 API Key；\n"
+            "5. 程序只把当前项目路径/少量结构化摘要、工具结果和你的问题发给所配置的模型，不发送原始标书全文；\n"
+            "6. API Key 不会写入日志；Windows 下用当前用户的 DPAPI 加密保存；\n"
+            "7. 不同模型对 tools/function calling 的兼容性不同；不支持时程序会自动退回本地指令模式；\n"
+            "8. 程序不会自动签章、自动决定报价或上传平台。\n"
             f"配置文件：{llm_config_path()}"
         )
         ttk.Label(t, text=notes, style="Muted.TLabel", wraplength=1000, justify="left").grid(
-            row=12, column=0, columnspan=3, sticky="w")
+            row=14, column=0, columnspan=3, sticky="w")
 
     def _on_provider_selected(self, _event=None):
         p = self._provider_by_name.get(self.provider_var.get())
@@ -1297,8 +1323,10 @@ class BidAgentApp:
         self._current_key_url = str(p.get("key_url") or "")
         self.key_btn.configure(state="normal" if self._current_key_url else "disabled")
         self.provider_hint_var.set(str(p.get("note") or ""))
-        for k in ("base_url", "api_key", "model", "image_model"):
+        for k in ("base_url", "api_key", "model", "image_model", "session_id"):
             self.llm_vars.setdefault(k, tk.StringVar()).set(str(cfg.get(k, "")))
+        self.custom_headers_text.delete("1.0", "end")
+        self.custom_headers_text.insert("1.0", format_custom_headers(cfg.get("custom_headers") or {}))
         self.llm_vars.setdefault("temperature", tk.StringVar()).set(str(cfg.get("temperature", 0.2)))
         self.llm_vars.setdefault("max_tokens", tk.StringVar()).set(str(cfg.get("max_tokens", 4096)))
         self.llm_vars.setdefault("use_tools", tk.BooleanVar(value=True)).set(bool(cfg.get("use_tools", True)))
@@ -1306,6 +1334,10 @@ class BidAgentApp:
         self.llm_cfg["provider"] = p["id"]
         if cfg.get("_api_key_error"):
             self.config_msg_var.set(cfg["_api_key_error"])
+        elif cfg.get("_headers_error"):
+            self.config_msg_var.set(cfg["_headers_error"])
+        elif cfg.get("_session_error"):
+            self.config_msg_var.set(cfg["_session_error"])
         elif cfg.get("_error"):
             self.config_msg_var.set(cfg["_error"])
 
@@ -1325,12 +1357,16 @@ class BidAgentApp:
         provider_id = selected["id"] if selected else "custom"
         if provider_id != "custom" and infer_provider_id(base_url) != provider_id:
             provider_id = "custom"
+        session_id = normalize_session_id(self.llm_vars["session_id"].get())
+        custom_headers = normalize_custom_headers(self.custom_headers_text.get("1.0", "end"))
         return {
             "provider": provider_id,
             "base_url": base_url,
             "api_key": str(self.llm_vars["api_key"].get()).strip(),
             "model": str(self.llm_vars["model"].get()).strip(),
             "image_model": str(self.llm_vars["image_model"].get()).strip(),
+            "session_id": session_id,
+            "custom_headers": custom_headers,
             "temperature": temp,
             "max_tokens": max_tokens,
             "use_tools": bool(self.llm_vars["use_tools"].get()),
@@ -1359,7 +1395,9 @@ class BidAgentApp:
             return
         self.config_msg_var.set("正在测试连接…")
         llm = LLMConfig(base_url=cfg["base_url"], api_key=cfg["api_key"], model=cfg["model"],
-                        temperature=0, max_tokens=8, use_tools=False)
+                        temperature=0, max_tokens=8, use_tools=False,
+                        session_id=cfg.get("session_id", ""),
+                        custom_headers=cfg.get("custom_headers") or {})
 
         def done(text: str):
             self.config_msg_var.set(f"连接成功：{text[:80]}")
@@ -1389,7 +1427,7 @@ class BidAgentApp:
         content = f"""BidAgent 标书助手 v{core_version}
 
 一、建议使用顺序
-1. “大模型配置”页：先选服务商（DeepSeek/Kimi/智谱 GLM/通义千问/OpenAI/Gemini/OpenRouter/Groq/本地 Ollama/自定义），自动填入 Base URL 和默认模型；只需要填 API Key，点“测试连接”并保存（不配置也能用本地指令按钮）。
+1. “大模型配置”页：先选服务商（DeepSeek/Kimi/智谱 GLM/通义千问/OpenAI/Gemini/OpenRouter/Groq/本地 Ollama/OpenCode Go/自定义），自动填入 Base URL 和默认模型；只需要填 API Key，点“测试连接”并保存（不配置也能用本地指令按钮）。OpenCode Go 会自动带 x-opencode-session 会话头，也可手动填写 Session ID 和自定义请求头。
 2. “项目”页：选择采购文件、采购公告、技术规范书（可选），填写或通过“读取并选择分标/包…”选择分标/包。
 3. 选择商务/技术投标文件、资产库 DB（以及可选的资产库 Excel）。
 4. 选择“资产目录（图片）”：放营业执照、信用报告、审计报告、资质证书、专利等扫描件；程序会先用 OCR 识别图片文字（默认），文字不足时可用大模型视觉识别，再按识别结果和文件名自动放入对应章节。

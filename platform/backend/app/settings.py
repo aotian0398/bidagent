@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Optional
 
 from cryptography.fernet import Fernet
 
-from bidagent.llm import LLMConfig
+from bidagent.llm import LLMConfig, normalize_custom_headers, normalize_session_id
 
 PLATFORM_DIR = Path(__file__).resolve().parents[2]
 
@@ -58,8 +59,19 @@ def platform_llm_config() -> Optional[LLMConfig]:
         max_tokens = int(os.getenv("BIDAGENT_PLATFORM_LLM_MAX_TOKENS", "6000"))
     except ValueError:
         max_tokens = 6000
+    raw_headers = os.getenv("BIDAGENT_PLATFORM_LLM_CUSTOM_HEADERS", "").strip()
+    if raw_headers:
+        try:
+            headers_value = json.loads(raw_headers)
+        except json.JSONDecodeError as e:
+            raise ValueError("BIDAGENT_PLATFORM_LLM_CUSTOM_HEADERS 必须为合法 JSON 对象") from e
+        custom_headers = normalize_custom_headers(headers_value)
+    else:
+        custom_headers = {}
+    session_id = normalize_session_id(os.getenv("BIDAGENT_PLATFORM_LLM_SESSION_ID", ""))
     return LLMConfig(base_url=base, api_key=key, model=model,
-                     temperature=temperature, max_tokens=max_tokens, use_tools=False)
+                     temperature=temperature, max_tokens=max_tokens, use_tools=False,
+                     session_id=session_id, custom_headers=custom_headers)
 
 
 def max_upload_bytes() -> int:

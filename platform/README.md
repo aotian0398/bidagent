@@ -103,7 +103,9 @@ docker compose up -d --build
 登录后在“模型配置”页选择：
 
 - **使用平台模型**：使用环境变量 `BIDAGENT_PLATFORM_LLM_*`；
-- **使用我的 API Key**：先从“服务商”下拉选择 DeepSeek / Kimi / 智谱 GLM / 通义千问 / OpenAI / Google Gemini / OpenRouter / Groq / 本地 Ollama / 自定义，系统会自动填入 Base URL 和默认模型；然后只需要填 API Key（模型名称仍可修改）。平台使用 `BIDAGENT_SECRET_KEY` 对 Key 做对称加密；接口不会返回 Key 明文。
+- **使用我的 API Key**：先从“服务商”下拉选择 DeepSeek / Kimi / 智谱 GLM / 通义千问 / OpenAI / Google Gemini / OpenRouter / Groq / 本地 Ollama / OpenCode Go / 自定义，系统会自动填入 Base URL 和默认模型；然后只需要填 API Key（模型名称仍可修改）。平台使用 `BIDAGENT_SECRET_KEY` 对 Key 做对称加密；接口不会返回 Key 明文。
+- **OpenCode Go**：Base URL 为 `https://opencode.ai/inference/go/openai/v1`，调用时自动携带 `x-opencode-session` 会话头。页面可填写固定 Session ID；留空时每次技术应答任务自动生成并复用 `ses_…`。平台默认模型可用 `BIDAGENT_PLATFORM_LLM_SESSION_ID` / `BIDAGENT_PLATFORM_LLM_CUSTOM_HEADERS` 配置会话与额外请求头。
+- **自定义请求头**：桌面版和平台版模型配置均可填写；平台用户模型的请求头存于 `model_configs.custom_headers_json`，自定义头值会随请求发送，请勿重复放置 API Key。请求头仅接受合法名称 / Latin-1 值，禁止换行注入及 `Host`、`Content-Length` 等传输头。
 
 ## 平台 API 概览
 

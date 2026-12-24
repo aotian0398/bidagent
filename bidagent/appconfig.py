@@ -11,6 +11,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
+from .llm import normalize_custom_headers, normalize_session_id
 from .model_presets import infer_provider_id, provider_by_id
 
 
@@ -23,6 +24,8 @@ DEFAULT_LLM = {
     "max_tokens": 4096,
     "use_tools": True,
     "image_model": "",
+    "session_id": "",
+    "custom_headers": {},
 }
 
 DEFAULT_PROJECT = {
@@ -114,6 +117,7 @@ def llm_config_path() -> Path:
 
 def load_llm_config() -> dict[str, Any]:
     cfg = dict(DEFAULT_LLM)
+    cfg["custom_headers"] = {}
     p = llm_config_path()
     if not p.exists():
         return cfg
@@ -121,11 +125,21 @@ def load_llm_config() -> dict[str, Any]:
         data = json.loads(p.read_text(encoding="utf-8"))
         for k in cfg:
             if k in data:
-                cfg[k] = data[k]
+                cfg[k] = dict(data[k]) if k == "custom_headers" and isinstance(data[k], dict) else data[k]
         key, err = unprotect_text(str(data.get("api_key", "")))
         cfg["api_key"] = key
         if err:
             cfg["_api_key_error"] = err
+        try:
+            cfg["custom_headers"] = normalize_custom_headers(cfg.get("custom_headers") or {})
+        except ValueError as e:
+            cfg["_headers_error"] = str(e)
+            cfg["custom_headers"] = {}
+        try:
+            cfg["session_id"] = normalize_session_id(cfg.get("session_id") or "")
+        except ValueError as e:
+            cfg["_session_error"] = str(e)
+            cfg["session_id"] = ""
         pid = str(cfg.get("provider", ""))
         inferred = infer_provider_id(str(cfg.get("base_url", "")))
         if "provider" not in data or not provider_by_id(pid):
@@ -141,6 +155,8 @@ def save_llm_config(cfg: dict[str, Any]) -> None:
     provider = str(cfg.get("provider", "")).strip()
     if not provider:
         provider = infer_provider_id(str(cfg.get("base_url", "")))
+    custom_headers = normalize_custom_headers(cfg.get("custom_headers") or {})
+    session_id = normalize_session_id(cfg.get("session_id") or "")
     out = {
         "provider": provider,
         "base_url": str(cfg.get("base_url", "")).strip(),
@@ -149,6 +165,8 @@ def save_llm_config(cfg: dict[str, Any]) -> None:
         "max_tokens": int(cfg.get("max_tokens", 4096)),
         "use_tools": bool(cfg.get("use_tools", True)),
         "image_model": str(cfg.get("image_model", "")).strip(),
+        "session_id": session_id,
+        "custom_headers": custom_headers,
         "api_key": protect_text(str(cfg.get("api_key", ""))),
     }
     p = llm_config_path()

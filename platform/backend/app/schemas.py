@@ -38,6 +38,8 @@ class ModelConfigIn(BaseModel):
     temperature: float = 0.2
     max_tokens: int = 6000
     use_tools: bool = False
+    session_id: Optional[str] = None
+    custom_headers: Optional[dict[str, str]] = None
 
 
 class InviteCreate(BaseModel):

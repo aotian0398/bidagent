@@ -102,6 +102,8 @@ class AssetFinder:
         self.vision_always = bool(vision_always)
         self._analysis: dict[Path, dict[str, Any]] = {}
         self._vision_disabled = False
+        self._vision_cfg_cache: Any = None
+        self._vision_cfg_ready = False
         self._stats = {"images": 0, "ocr_used": 0, "vision_used": 0, "filename_only": 0}
 
     @property
@@ -112,19 +114,31 @@ class AssetFinder:
     def _vision_cfg(self):
         if self._vision_disabled:
             return None
+        if self._vision_cfg_ready:
+            return self._vision_cfg_cache
         cfg = self.vision_config
         if cfg is None:
             return None
         if hasattr(cfg, "base_url") and hasattr(cfg, "model"):
-            return cfg if cfg.base_url and cfg.model else None
+            resolved = cfg if cfg.base_url and cfg.model else None
+            self._vision_cfg_ready = True
+            self._vision_cfg_cache = resolved
+            return resolved
         if isinstance(cfg, dict):
             base_url = str(cfg.get("base_url", "")).strip()
             model = str(cfg.get("model", "")).strip()
             if not base_url or not model:
                 return None
-            from .llm import LLMConfig
-            return LLMConfig(base_url=base_url, api_key=str(cfg.get("api_key", "")),
-                             model=model, temperature=0.1, max_tokens=1000, use_tools=False)
+            from .llm import LLMConfig, normalize_custom_headers, normalize_session_id
+            resolved = LLMConfig(
+                base_url=base_url, api_key=str(cfg.get("api_key", "")),
+                model=model, temperature=0.1, max_tokens=1000, use_tools=False,
+                session_id=normalize_session_id(cfg.get("session_id") or ""),
+                custom_headers=normalize_custom_headers(cfg.get("custom_headers") or {}),
+            )
+            self._vision_cfg_ready = True
+            self._vision_cfg_cache = resolved
+            return resolved
         return None
 
     def _image_data_url(self, path: Path, max_side: int = 1200) -> str:

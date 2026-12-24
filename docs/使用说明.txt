@@ -7,9 +7,11 @@ BidAgent 标书助手 v0.7.1
 
 二、配置大模型
 1. 打开“大模型配置”页。
-2. 先在“服务商”下拉中选择（DeepSeek、Kimi、智谱 GLM、通义千问、OpenAI、Google Gemini、OpenRouter、Groq、本地 Ollama，或“自定义”），程序会自动填入 Base URL 和默认模型。
+2. 先在“服务商”下拉中选择（DeepSeek、Kimi、智谱 GLM、通义千问、OpenAI、Google Gemini、OpenRouter、Groq、本地 Ollama、OpenCode Go，或“自定义”），程序会自动填入 Base URL 和默认模型。
 3. 只需要填 API Key；模型名称可在下拉框里换，也可手动修改。可选填“图片模型”（用于编辑器“文字生图”，需要接口支持 /images/generations）。
 4. 点“打开 Key 页面”可直接打开服务商的 Key 申请页；点“测试连接”，成功后点“保存配置”。
+   - OpenCode Go 使用 https://opencode.ai/inference/go/openai/v1 和 Console API Key；请求会自动带 x-opencode-session 会话头；
+   - “Session ID”留空时，每个 Agent 对话自动生成 ses_… 并稳定复用于同一对话；也可手动填写固定会话 ID。“自定义请求头”每行写 Name: Value（如 X-Tenant: team-a），会随模型请求发送并保存在本地配置文件中；
    - API Key 使用 Windows DPAPI 加密，仅当前 Windows 用户可解密；
    - 不配置模型也能用项目页按钮和本地指令模式；
    - 配置了视觉模型时，资产图片在 OCR 文字不足时会把图片发送到模型接口做分类；不需要时可不配置或把模型名称留空；

@@ -21,7 +21,7 @@
 
 详见 [platform/README.md](platform/README.md)。桌面版继续保留为内部离线和调试工具。
 
-## 桌面版做八件事：
+## 桌面版做九件事：
 
 1. **parse**：从采购公告/采购文件抽取本包的资格要求、评分点、否决条款、格式清单、证据要求、输入缺口；
 2. **check**：用响应清单检查商务/技术投标文件，输出高/中/低风险、依据、整改建议和人工核验清单；
@@ -30,7 +30,8 @@
 5. **fill-technical**：根据响应清单 + 资产库 + **技术规范书**自动生成技术文件初稿（技术偏差表、业绩表、项目团队汇总与简历、企业履约基础、技术评分支撑材料框架；2.3～2.6 叙事段落可按技术规范书自动填写）；
 6. **桌面版/聊天**：TkWebUI 现代 Web 风格界面，配置自己的 OpenAI 兼容模型，用自然语言对话驱动上述工具；可打包为 Windows exe。
 7. **标书预览编辑器**：读取生成的 Word，自动提取标题形成树形目录，点击导航；可在原文中插入图片、表格、图表；选中文本后用大模型扩写/缩写/改写/优化、文字成表、文字生图，并直接覆盖原文；最后导出 Word（保留原文件封面、页眉页脚和样式，修改过的块重建内容）。
-8. **模型服务商预设**：大模型配置页提供 DeepSeek、Kimi、智谱 GLM、通义千问、OpenAI、Google Gemini、OpenRouter、Groq、本地 Ollama 和自定义；选择服务商后自动填入 Base URL 和默认模型，只需填 API Key，并可打开 Key 申请页。平台版“模型配置”也有同样的服务商预设。
+8. **模型服务商预设**：大模型配置页提供 DeepSeek、Kimi、智谱 GLM、通义千问、OpenAI、Google Gemini、OpenRouter、Groq、本地 Ollama、OpenCode Go 和自定义；选择服务商后自动填入 Base URL 和默认模型，只需填 API Key，并可打开 Key 申请页。平台版“模型配置”也有同样的服务商预设。
+9. **自定义请求头 / 会话 ID**：桌面版与平台版模型配置均可填写 Session ID 和自定义请求头（每行 `Name: Value`），Chat / 图片请求均会携带。配置 Session ID 或使用 OpenCode Go 时自动携带 `x-opencode-session`；Session ID 留空时，每个 Agent 对话或每个生成任务自动生成 `ses_…` 并在该对话/任务内稳定复用；填写后固定使用。自定义请求头最后合并，可覆盖默认头；禁止 `Host`、`Content-Length` 等传输头和换行注入。
 
 另外，商务/技术文件可从用户指定的“资产目录”自动插入营业执照、信用报告、审计报告、资质证书、专利等图片（PDF 暂不自动嵌入）。图片匹配先看文件名，再用本地 RapidOCR 识别图片文字；OCR 文字不足时，若配置了视觉模型，会把图片交给大模型判断材料类型和建议章节，再按识别结果放入对应位置。OCR/视觉识别属于辅助，证照、印章、有效期仍需人工核对原件。
 
@@ -325,7 +326,7 @@ python run_gui.py
 界面能力：
 
 - **TkWebUI 现代 Web 风格主题**（`apply_theme`）；分标/包选择器使用 `DataTable`（搜索、筛选、排序、分页），不再把 830 行挤在一起；
-- 大模型配置：OpenAI 兼容 Chat Completions；API Key 在 Windows 下用 DPAPI 加密，配置文件在 `%LOCALAPPDATA%\BidAgent\llm.json`（源码模式下在 `bid-agent/config/`）；
+- 大模型配置：OpenAI 兼容 Chat Completions；支持自定义请求头与 Session ID（OpenCode Go 自动发送 `x-opencode-session`）；API Key 在 Windows 下用 DPAPI 加密，配置文件在 `%LOCALAPPDATA%\BidAgent\llm.json`（源码模式下在 `bid-agent/config/`）；自定义请求头明文保存在该本地配置文件中，请勿重复放置 API Key；
 - 项目配置：上次选择的路径会保存，下次自动恢复；
 - 对话：工具调用（parse/check/fill-business/fill-technical/asset audit）；模型不支持 tools 时自动退回本地指令模式；
 - 项目页按钮与对话共用同一套本地工具；
